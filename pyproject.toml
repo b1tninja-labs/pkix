@@ -45,7 +45,11 @@ classifiers = [
 # asn1core, resolves from the sibling checkout until it publishes. `cryptography` is no longer a
 # runtime dependency: pkix parses certificates with asn1core and verifies with sigwire.verify, and the
 # test suite uses `cryptography` only to mint synthetic certificates and as a differential oracle.
-dependencies = ["asn1core", "sigwire[verify]"]
+#
+# idnawire is IDNA 2008 on the standard library, and the portfolio's one home for U-label to A-label
+# conversion. `names` uses it for the setup RFC 9598 section 5 requires before email domains are compared.
+# It also resolves from the sibling checkout until it publishes; docs/strategy.md says why it is needed.
+dependencies = ["asn1core", "idnawire", "sigwire[verify]"]
 
 [project.optional-dependencies]
 dev = [
@@ -88,7 +92,7 @@ testpaths = ["tests"]
 # "../asn1core" resolves the codec from the sibling checkout in this workspace, the way
 # certledger resolves its two. It is not on an index yet, so a standalone clone cannot run
 # the suite until asn1core publishes; the comment on `dependencies` says what that costs.
-pythonpath = [".", "../asn1core", "../sigwire"]
+pythonpath = [".", "../asn1core", "../idnawire", "../sigwire"]
 asyncio_mode = "auto"
 addopts = "-ra"
 
@@ -138,7 +142,7 @@ indent-style = "space"
 python_version = "3.12"
 # Checked against asn1core's own annotations when the sibling checkout is present; with
 # ignore_missing_imports below, its absence degrades to unchecked rather than to a false error.
-mypy_path = "../asn1core:../sigwire"
+mypy_path = "../asn1core:../idnawire:../sigwire"
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true

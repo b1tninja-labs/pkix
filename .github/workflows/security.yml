@@ -32,6 +32,12 @@ jobs:
           repository: b1tninja/sigwire
           path: .deps/sigwire
       - run: python -m pip install --no-deps .deps/sigwire
+      # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja/idnawire
+          path: .deps/idnawire
+      - run: python -m pip install --no-deps .deps/idnawire
       - run: python -m pip install -e ".[dev]" pip-audit
       # The resolved environment is audited rather than the declarations, because the declarations
       # are floors. It is audited in place rather than through a frozen requirements file: a freeze

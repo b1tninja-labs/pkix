@@ -16,6 +16,9 @@ from pkix.names import (
     Subtree,
     check_certificate,
     constraint_holds,
+    mailbox_comparison_form,
+    mailbox_domain_form,
+    mailboxes_equivalent,
     parse_name_constraints,
     parse_subject_alt_name,
 )
@@ -359,6 +362,69 @@ def test_a_malformed_smtp_utf8_mailbox_is_refused_and_another_other_name_stays_o
     assert other[0].kind == "otherName"
     # The type-id is the only thing that makes it a mailbox: an unconstrained other form is fine.
     assert holds("otherName", b"", NameConstraints())
+
+
+def test_mailbox_domain_u_labels_become_a_labels_as_rfc_9598_section_5_sets_up():
+    """Row `names.idn_email`: RFC 9598 sec. 5 steps 1 and 2 and RFC 9549 sec. 2.5 ("MUST convert all
+    U-labels to A-labels"). The A-label of the two-character label in Figure 1 (2) is `xn--pss25c`."""
+    assert mailbox_domain_form("大学.example.com") == "xn--pss25c.example.com"
+    assert mailbox_domain_form("XN--PSS25C.Example.COM") == "xn--pss25c.example.com"
+    assert mailbox_domain_form("Example.COM") == "example.com"
+    # A constraint base keeps its leading period (RFC 5280 sec. 4.2.1.10).
+    assert mailbox_domain_form(".大学.example.com") == ".xn--pss25c.example.com"
+    assert mailbox_comparison_form("学生@大学.Example.com") == "学生@xn--pss25c.example.com"
+
+
+def test_mailbox_local_parts_are_compared_octet_for_octet():
+    """RFC 9598 sec. 5: the local part is never case folded or normalised, so a decomposed form of the
+    same letter is a different mailbox; an SmtpUTF8Mailbox and an rfc822Name never match."""
+    assert mailboxes_equivalent("学生@大学.example.com", "学生@xn--pss25c.example.com")
+    assert mailboxes_equivalent("a@EXAMPLE.com", "a@example.com")
+    assert not mailboxes_equivalent("A@example.com", "a@example.com")
+    assert not mailboxes_equivalent("é@example.com", "é@example.com")
+    assert not mailboxes_equivalent("学生@example.com", "xue@example.com")
+    for bad in ("no-at-sign", "@example.com", "a@"):
+        with pytest.raises(MalformedExtension):
+            mailbox_comparison_form(bad)
+
+
+def test_an_email_domain_that_is_not_idna2008_is_refused_not_compared():
+    """RFC 9598 sec. 4: email domains "MUST conform to IDNA2008 ... and avoid any mappings", so an
+    uppercase U-label (which only a mapping would fix), a fake A-label and an A-label of ASCII are
+    refused rather than matched by luck."""
+    for bad in (
+        "Müller.example.com",  # uppercase U-label: IDNA 2008 has no mapping
+        "xn--a.example.com",  # not a Punycode string for any label
+        "xn--example.com",  # decodes to a label with no non-ASCII character
+        "例‍.example.com",  # ZERO WIDTH JOINER with no rule that accepts it
+        "大学..example.com",  # an empty label
+    ):
+        with pytest.raises(MalformedExtension):
+            mailbox_domain_form(bad)
+
+
+def test_an_all_ascii_email_domain_is_left_alone_apart_from_case():
+    """Only a domain with a U-label or an `xn--` label goes through IDNA; the legacy forms an rfc822Name
+    constraint may hold (an underscore, a reserved-looking label) are compared as they were."""
+    assert mailbox_domain_form("mail_gw.Example.com") == "mail_gw.example.com"
+    assert mailbox_domain_form("ab--cd.Example.com") == "ab--cd.example.com"
+
+
+def test_an_rfc822_name_constraint_compares_through_the_a_label_form():
+    """RFC 9598 sec. 6: both the name and the constraint go through the sec. 5 setup, then the RFC 5280
+    sec. 4.2.1.10 host and domain comparison applies octet for octet."""
+    host = permit("rfc822Name", "xn--pss25c.example.com")
+    assert holds("rfc822Name", "student@xn--pss25c.example.com", host)
+    assert holds("SmtpUTF8Mailbox", "医生@XN--PSS25C.EXAMPLE.COM", host)
+    assert not holds("rfc822Name", "student@pss25c.example.com", host)
+    domain = permit("rfc822Name", ".xn--pss25c.example.com")
+    assert holds("rfc822Name", "s@mail.xn--pss25c.example.com", domain)
+    assert not holds("rfc822Name", "s@xn--pss25c.example.com", domain)  # the bare host is excluded
+    # A name or a constraint that is not a valid A-label is a malformed extension, not a quiet miss.
+    with pytest.raises(MalformedExtension):
+        holds("rfc822Name", "s@xn--a.example.com", host)
+    with pytest.raises(MalformedExtension):
+        holds("rfc822Name", "s@xn--pss25c.example.com", permit("rfc822Name", "xn--a.example.com"))
 
 
 def test_check_certificate_checks_subject_and_every_alternative_name():

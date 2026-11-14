@@ -58,7 +58,7 @@ def test_runtime_dependencies_exclude_cryptography() -> None:
     which owns the signature arithmetic (the owner's rule of 2026-11-12)."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     runtime = {re.split(r"[<>=!~\[ ]", entry, maxsplit=1)[0] for entry in project["dependencies"]}
-    assert runtime == {"asn1core", "sigwire"}
+    assert runtime == {"asn1core", "idnawire", "sigwire"}
     dev = {
         re.split(r"[<>=!~\[ ]", entry, maxsplit=1)[0]
         for entry in project["optional-dependencies"]["dev"]

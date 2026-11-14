@@ -91,7 +91,7 @@ full table with updates, errata and what each document changes here.
 
 ## Why this project has a runtime dependency
 
-pkix has two runtime dependencies, both siblings in this workspace and neither on an index yet: `asn1core`, which parses certificates and keeps the bytes it parsed, and `sigwire[verify]`, the verify-only signature primitives. **`cryptography` is not a direct runtime dependency of pkix** (it arrives only through the `[verify]` extra of sigwire). No module under `pkix/` imports it (a test scans for that), and it appears in the dev group only, to mint synthetic certificates and as a differential oracle.
+pkix has three runtime dependencies, all siblings in this workspace and none on an index yet: `asn1core`, which parses certificates and keeps the bytes it parsed, `sigwire[verify]`, the verify-only signature primitives, and `idnawire`, IDNA 2008 on the standard library, which converts email domains from U-labels to A-labels before they are compared (RFC 9598 section 5). **`cryptography` is not a direct runtime dependency of pkix** (it arrives only through the `[verify]` extra of sigwire). No module under `pkix/` imports it (a test scans for that), and it appears in the dev group only, to mint synthetic certificates and as a differential oracle.
 
 | Concern | Owner | Where |
 |---|---|---|
@@ -119,8 +119,8 @@ the moment of the first release.
 
 ## Development
 
-All four gates must pass, on Linux and Windows alike (the tests resolve `asn1core` and `sigwire[verify]` from sibling
-directories, `../asn1core` and `../sigwire`):
+All four gates must pass, on Linux and Windows alike (the tests resolve `asn1core`, `idnawire` and `sigwire[verify]`
+from sibling directories, `../asn1core`, `../idnawire` and `../sigwire`):
 
 ```bash
 ruff check . && ruff format --check .

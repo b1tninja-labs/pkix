@@ -89,6 +89,18 @@ a project that does not exist, which is the failure this file exists to prevent.
 on 2026-11-13: the commit that deleted `anchors`' last `cryptography` import moved it to the dev
 group and added `sigwire[verify]`, and `tests/test_anchors_asn1core.py` fails if either half drifts.
 
+### Why `idnawire` is a runtime dependency
+
+Added 2026-11-13 with the first `import idnawire` in `names.py` (the commit-ordering rule above). RFC 9598
+section 5 requires every email domain to be set up before a comparison: U-labels become A-labels (RFC 5891
+section 5.5), and RFC 9598 section 4 requires the domain to "conform to IDNA2008". The standard library cannot
+do it: its `idna` codec is IDNA 2003 (sharp s, final sigma and the joiners come out different), and Punycode
+alone checks nothing about the derived property, the contextual rules or the Bidi rule. `idnawire` is that
+code, standard library only, and also the code `registrata` uses for the same conversion, so there is one
+implementation of the rules in the portfolio. It resolves from the sibling checkout like `asn1core` and
+`sigwire`. Its Unicode version is the interpreter's, so a label with a newer code point is refused as
+`MalformedExtension` when an rfc822Name constraint meets it.
+
 The dev pin on `cryptography` is a floor at the first release with the API the tests use, not at the
 newest release: `cryptography>=46.0.7`, the installed and only tested version, the same floor
 `sigwire[verify]` declares (PORTFOLIO.md section 9 item 15). It read `>=50.0.2` until 2026-11-13,

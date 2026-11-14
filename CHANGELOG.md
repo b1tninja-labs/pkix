@@ -8,6 +8,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `CrlChecker(explicit_deltas=True)` and `RevocationAnswer.reason_code`, `revocation_date` and `on_delta`
   (rows `revocation.crl_explicit_delta`, `revocation.answer_details`), proposed by revokekit.
+- `names.mailbox_domain_form`, `mailbox_comparison_form` and `mailboxes_equivalent`: the RFC 9598 section 5
+  setup of an email domain (U-labels to A-labels, lowercase), applied to rfc822Name and SmtpUTF8Mailbox
+  names and to rfc822Name constraints (row `names.idn_email`). `idnawire` is a new sibling runtime dependency.
 - RFC 9598 SmtpUTF8Mailbox in `names` (row `names.smtp_utf8_mailbox`); RFC 9618 sec. 6.2 and 6.3 limits
   (`resolve(max_depth=, max_nodes=)`, `PathInputs.policy_max_depth` and `policy_max_nodes`).
 - `validity.check_validity()`: RFC 5280 section 6.1.3 step (a)(2), inclusive of both ends, with an injected

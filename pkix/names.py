@@ -26,6 +26,14 @@ Decisions where the text is silent or was changed, each also in docs/rfc-map.md:
   non-ASCII characters MUST be stored in A-label (rather than U-label) form", and the value must
   carry no byte order mark. Whether the local part is ASCII (when rfc822Name was the right form) is
   the issuer's obligation and is not checked. Any other otherName stays opaque.
+* Email domains are compared in the form RFC 9598 section 5 sets up: every U-label becomes an A-label
+  through `idnawire` (RFC 5891 section 5.5, IDNA 2008, no mapping), and NR-LDH and A-labels are
+  lowercased. The domain of an rfc822Name or SmtpUTF8Mailbox that is under an rfc822Name constraint, and
+  the constraint itself, go through `mailbox_domain_form`: an A-label that is not a valid IDNA 2008
+  A-label is `MalformedExtension` (RFC 9598 section 4: such domains "MUST conform to IDNA2008"). An
+  all-ASCII domain with no `xn--` label is left alone apart from case. The Unicode version of the check
+  is the interpreter's (`idnawire.unicode_version()`); a label using a newer code point is refused.
+  Local parts are never normalised (RFC 9598 section 5).
 * DNS comparison is a case-insensitive exact match label by label (RFC 9549 section 2.3). A name
   that is not ASCII is not an A-label and is refused as malformed.
 """
@@ -37,6 +45,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import asn1core
+import idnawire
 
 from .errors import MalformedExtension, UnsupportedConstraint
 
@@ -48,6 +57,9 @@ __all__ = [
     "certificate_names",
     "check_certificate",
     "constraint_holds",
+    "mailbox_comparison_form",
+    "mailbox_domain_form",
+    "mailboxes_equivalent",
     "parse_general_name",
     "parse_name_constraints",
     "parse_subject_alt_name",
@@ -298,6 +310,47 @@ def parse_name_constraints(ext: asn1core.Extension | None) -> NameConstraints | 
     return NameConstraints(permitted, excluded)
 
 
+def mailbox_domain_form(domain: str) -> str:
+    """The comparison form of an email domain (RFC 9598 section 5, setup of the domain part).
+
+    Every label with a non-ASCII character (a U-label) becomes an A-label (RFC 5891 section 5.5),
+    every A-label is checked as one (RFC 5890 section 2.3.2.1) and the NR-LDH and A-labels are lowercased.
+    A leading "." (a name-constraint base, RFC 5280 section 4.2.1.10) is kept. A domain with neither a
+    non-ASCII character nor an `xn--` label is only lowercased. Raises `MalformedExtension` for an
+    invalid label or a name over the IDNA limits.
+    """
+    dotted = domain.startswith(".")
+    body = domain[1:] if dotted else domain
+    kinds = {idnawire.classify(label) for label in body.split(".")}
+    if idnawire.LabelKind.UNICODE in kinds or idnawire.LabelKind.XN in kinds:
+        try:
+            body = idnawire.to_ascii(body, idnawire.Mode.LOOKUP, strict_ldh=False)
+        except idnawire.IdnaError as exc:
+            raise MalformedExtension(f"email domain {domain!r} is not IDNA2008: {exc}") from exc
+    body = body.lower()
+    return "." + body if dotted else body
+
+
+def mailbox_comparison_form(address: str) -> str:
+    """`local@domain` with the domain in `mailbox_domain_form` and the local part untouched.
+
+    RFC 9598 section 5: the local part "MUST NOT be transformed in any way, such as by doing case folding
+    or normalization of any kind"; the comparison is then octet for octet.
+    """
+    local, at, host = address.rpartition("@")
+    if not at or not local or not host:
+        raise MalformedExtension(f"mailbox {address!r} is not local-part@domain")
+    return f"{local}@{mailbox_domain_form(host)}"
+
+
+def mailboxes_equivalent(first: str, second: str) -> bool:
+    """RFC 9598 section 5: two mailboxes match when their comparison forms are octet-for-octet equal.
+
+    An SmtpUTF8Mailbox (non-ASCII local part) and an rfc822Name (ASCII local part) therefore never match.
+    """
+    return mailbox_comparison_form(first) == mailbox_comparison_form(second)
+
+
 # --- comparison -----------------------------------------------------------------------------
 
 
@@ -425,7 +478,7 @@ def _within(name: GeneralName, subtree: Subtree) -> bool:
         local, at, host = value.rpartition("@")
         if not at or not local or not host:
             raise MalformedExtension(f"rfc822Name {value!r} is not local-part@host")
-        return _host_within(host, base)
+        return _host_within(mailbox_domain_form(host), mailbox_domain_form(base))
     # uniformResourceIdentifier
     host_name = _uri_host(value)
     if host_name is None:

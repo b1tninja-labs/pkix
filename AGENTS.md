@@ -52,12 +52,12 @@ rather than merely incomplete.
 3. **Normative text is never paraphrased from memory.** Fetch it with the `rfc_*`
    tools and cite the section. If the text you fetch does not say what the obligation claims,
    the obligation is wrong: fix the roadmap row and say so in the commit.
-4. **Dependencies.** The runtime dependencies are `asn1core` and `sigwire[verify]`, both resolved from sibling
+4. **Dependencies.** The runtime dependencies are `asn1core`, `idnawire` (IDNA 2008, for email domains) and `sigwire[verify]`, all resolved from sibling
    checkouts. `cryptography` is **not** one: nothing in `pkix/` may import it, a test enforces that, and it is
    a dev dependency for minting test certificates and as a differential oracle. Certificate parsing is
    `asn1core`'s and signature arithmetic is `sigwire[verify]`'s (which reaches `cryptography` for the primitives, as
    the owner's rule of 2026-11-12 allows). Adding a runtime dependency needs a paragraph of justification in
-   `docs/strategy.md` explaining why the standard library, `asn1core` and `sigwire[verify]` are not enough.
+   `docs/strategy.md` explaining why the standard library, `asn1core`, `idnawire` and `sigwire[verify]` are not enough.
 5. **Scope.** What is deliberately absent is listed under Non-goals in `README.md`.
    An agent that "helpfully" implements a non-goal has expanded the API surface that
    has to be supported forever.
