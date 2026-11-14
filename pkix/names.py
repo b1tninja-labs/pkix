@@ -268,6 +268,8 @@ def _subtrees(node: asn1core.Node) -> dict[str, list[Subtree]]:
         if not item.tag.is_universal() or item.tag.number != 16 or not item.children:
             raise MalformedExtension("a GeneralSubtree is a non-empty SEQUENCE")
         base = parse_general_name(item.children[0])
+        if isinstance(base.value, str):
+            _refuse_malformed(base.kind, base.value)
         minimum, maximum = 0, None
         for extra in item.children[1:]:
             if extra.tag.tag_class is asn1core.TagClass.context and extra.tag.number == 0:
@@ -280,7 +282,11 @@ def _subtrees(node: asn1core.Node) -> dict[str, list[Subtree]]:
             raise MalformedExtension(
                 "an iPAddress constraint is 8 or 32 octets: address and mask (RFC 5280 sec. 4.2.1.10)"
             )
-        out.setdefault(base.kind, []).append(Subtree(base, minimum, maximum))
+        # RFC 9598 sec. 6: SmtpUTF8Mailbox has no constraint list of its own; its constraints are the
+        # rfc822Name ones, so a base written as that otherName is filed where names are looked up.
+        out.setdefault(_CONSTRAINT_KIND.get(base.kind, base.kind), []).append(
+            Subtree(base, minimum, maximum)
+        )
     return out
 
 
@@ -352,6 +358,29 @@ def mailboxes_equivalent(first: str, second: str) -> bool:
 
 
 # --- comparison -----------------------------------------------------------------------------
+
+
+def _refuse_malformed(kind: str, value: str) -> None:
+    """Refuse a dNSName or URI whose spelling a textual comparison would misjudge.
+
+    Both are refused rather than normalised. A dNSName is "preferred name syntax" (RFC 5280 sec.
+    4.2.1.6, RFC 1034 sec. 3.5), which has no trailing dot, and `www.example.com.` compared as text
+    escapes an exclusion of `example.com`. A URI is RFC 3986 syntax, which has no backslash, space or
+    control character, and a parser that reads a backslash as a path separator takes a different
+    host than the text after the last `@`. A caller that wants either form compared strips it first.
+    """
+    if kind == "dNSName":
+        if value.endswith("."):
+            raise MalformedExtension(
+                f"dNSName {value!r} has a trailing dot, which preferred name syntax does not "
+                "allow (RFC 5280 sec. 4.2.1.6)"
+            )
+    elif kind == "uniformResourceIdentifier":
+        bad = next((c for c in value if c == "\\" or c <= " " or ord(c) == 0x7F), None)
+        if bad is not None:
+            raise MalformedExtension(
+                f"URI {value!r} contains {bad!r}, which RFC 3986 sec. 2 does not allow"
+            )
 
 
 def _is_dotted(base: str) -> bool:
@@ -468,6 +497,7 @@ def _within(name: GeneralName, subtree: Subtree) -> bool:
         return _ip_within(value, base)  # type: ignore[arg-type]
     if not isinstance(value, str) or not isinstance(base, str):
         raise TypeError(f"{kind} names and subtrees hold strings")
+    _refuse_malformed(kind, value)
     if kind == "dNSName":
         return _dns_within(value, base)
     if kind in ("rfc822Name", "SmtpUTF8Mailbox"):

@@ -12,16 +12,18 @@ reach for first.
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import asn1core
 import sigwire.verify
 
 from . import _algorithms as alg
+from . import names
 from .errors import MalformedCertificate, PkixError
 from .validity import SignatureResult, check_signature_with_spki
 
-__all__ = ["Subtree", "TrustAnchor", "load_anchor"]
+__all__ = ["Subtree", "TrustAnchor", "anchor_name_constraints", "load_anchor"]
 
 # sec. 6.1.1(h) gives a set of subtree roots "for each name type (e.g., X.500 distinguished
 # names, email addresses, or IP addresses)". Spelled the way GeneralName spells them, so a
@@ -162,6 +164,9 @@ def load_anchor(cert_der: bytes, name_restriction: str | None = None) -> TrustAn
     subtrees: tuple[Subtree, ...] = ()
     if name_restriction is not None:
         subtrees = (_permitted_subtree(name_restriction),)
+        _subtree_roots(
+            subtrees
+        )  # a restriction that cannot be applied is refused here, not ignored
 
     self_issued = certificate.self_issued
     self_signed = False
@@ -185,3 +190,148 @@ def load_anchor(cert_der: bytes, name_restriction: str | None = None) -> TrustAn
         self_signed=self_signed,
         permitted_subtrees=subtrees,
     )
+
+
+_ATTRIBUTE_TYPES = {name.upper(): oid for oid, name in asn1core.SHORT_NAMES.items()} | {
+    "EMAILADDRESS": (1, 2, 840, 113549, 1, 9, 1)
+}
+_BACKSLASH = "\\"
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _split(text: str, separator: str) -> list[str]:
+    """Split on a separator that is not backslash-escaped, keeping the escapes for `_unescape`."""
+    parts: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for char in text:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == _BACKSLASH:
+            current.append(char)
+            escaped = True
+        elif char == separator:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if escaped:
+        raise ValueError("it ends in a lone backslash")
+    parts.append("".join(current))
+    return parts
+
+
+def _unescape(value: str) -> str:
+    """RFC 4514 sec. 3 escapes: a backslash before a special character, or before two hex digits."""
+    raw = bytearray()
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != _BACKSLASH:
+            raw += char.encode()
+            index += 1
+            continue
+        pair = value[index + 1 : index + 3]
+        if len(pair) == 2 and all(c in _HEX for c in pair):
+            raw.append(int(pair, 16))
+            index += 3
+        else:
+            raw += value[index + 1].encode()
+            index += 2
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("a value is not UTF-8 after unescaping") from exc
+
+
+def _distinguished_name(text: str) -> asn1core.Name:
+    """An RFC 4514 string as a `Name` for subtree comparison, or ValueError.
+
+    The string is most specific first, so the RDNs are reversed into the encoding order `asn1core`
+    holds. Types are the RFC 4514 descriptors `asn1core` knows, `emailAddress`, or a dotted OID; a
+    `#`-prefixed hex value is refused, since there is no string to compare.
+    """
+    rdns: list[tuple[asn1core.Attribute, ...]] = []
+    try:
+        for rdn_text in _split(text, ","):
+            attributes: list[asn1core.Attribute] = []
+            for pair in _split(rdn_text, "+"):
+                type_text, equals, value_text = pair.partition("=")
+                type_text = type_text.strip()
+                if not equals or not type_text:
+                    raise ValueError(f"{pair!r} is not type=value")
+                if type_text.upper() in _ATTRIBUTE_TYPES:
+                    oid = _ATTRIBUTE_TYPES[type_text.upper()]
+                elif all(part.isdigit() for part in type_text.split(".")):
+                    oid = tuple(int(part) for part in type_text.split("."))
+                else:
+                    raise ValueError(f"attribute type {type_text!r} is not known")
+                value_text = value_text.strip()
+                if value_text.startswith("#"):
+                    raise ValueError("a #-prefixed hex value cannot be compared as a string")
+                attributes.append(asn1core.Attribute(oid, _unescape(value_text), "utf8String"))
+            rdns.append(tuple(attributes))
+    except ValueError as exc:
+        raise ValueError(
+            f"{text!r} is not a distinguished name this restriction can use (RFC 4514 string): {exc}"
+        ) from exc
+    return asn1core.Name(tuple(reversed(rdns)), b"")
+
+
+def _subtree_roots(subtrees: Sequence[Subtree]) -> dict[str, tuple[names.Subtree, ...]]:
+    """`Subtree` restrictions as the `names` subtrees the path walk compares, or ValueError."""
+    out: dict[str, list[names.Subtree]] = {}
+    for subtree in subtrees:
+        general: names.GeneralName
+        if subtree.name_type == DIRECTORY_NAME:
+            general = names.GeneralName(DIRECTORY_NAME, _distinguished_name(subtree.base))
+        elif subtree.name_type == RFC822_NAME:
+            general = names.GeneralName(RFC822_NAME, subtree.base)
+        elif subtree.name_type == IP_ADDRESS:
+            try:
+                network = ipaddress.ip_network(subtree.base, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"ip restriction {subtree.base!r} is not a network: {exc}"
+                ) from exc
+            address = network.network_address.packed + network.netmask.packed
+            # `names` spells the GeneralName choice "iPAddress"; this module's "IPAddress" is the
+            # caller-facing spelling, and a subtree filed under it would constrain nothing.
+            general = names.GeneralName("iPAddress", address)
+        else:
+            raise ValueError(f"name type {subtree.name_type!r} has no comparison")
+        out.setdefault(general.kind, []).append(names.Subtree(general))
+    return {kind: tuple(items) for kind, items in out.items()}
+
+
+def anchor_name_constraints(
+    anchor: TrustAnchor, *, enforce_certificate_constraints: bool = True
+) -> names.NameConstraints | None:
+    """The name constraints a trust anchor puts on every path under it, or None when it has none.
+
+    RFC 5280 sec. 6.1.1 (h) and (i) take the initial permitted and excluded subtrees as inputs, and
+    RFC 5937 sec. 3.2 says what a trust anchor's own constraints do to them: "set the
+    initial-permitted-subtrees variable equal to the intersection of the permitted subtrees from the
+    trust anchor and the user-provided initial-permitted-subtrees", and likewise the union for the
+    excluded ones. Two sources feed that here:
+
+    * the restriction passed to `load_anchor(name_restriction=...)`, which is the caller's own
+      input and always applies;
+    * the nameConstraints extension of the anchor certificate, when
+      `enforce_certificate_constraints` is true (RFC 5937's enforceTrustAnchorConstraints, which an
+      implementation that does not support the flag "MUST" run as TRUE). Criticality is not
+      consulted: RFC 5937 asks for constraints "associated with the trust anchor", and pkix can
+      process the extension, which is all criticality asks of a relying party.
+
+    A malformed extension raises `MalformedExtension`.
+    """
+    constraints: names.NameConstraints | None = None
+    if anchor.permitted_subtrees:
+        constraints = names.NameConstraints(permitted=_subtree_roots(anchor.permitted_subtrees))
+    if enforce_certificate_constraints and anchor.certificate is not None:
+        certificate = asn1core.parse_certificate(anchor.certificate)
+        extension = names.parse_name_constraints(certificate.extension(names.NAME_CONSTRAINTS))
+        if extension is not None:
+            constraints = extension if constraints is None else constraints.restrict(extension)
+    return constraints

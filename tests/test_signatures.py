@@ -628,7 +628,7 @@ def test_dsa_parameters_are_inherited_along_the_path() -> None:
 
     anchor = load_anchor(root.der)
     at = datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
-    legacy = PathInputs(signature_policy=sigwire.verify.LEGACY)
+    legacy = PathInputs(signature_policy=sigwire.verify.LEGACY, allow_unchecked_revocation=True)
     result = path_walk([leaf.der, bare_ca], anchor, at, legacy)
     assert result.valid, result.steps
     # Section 6.1.5(d): the target carries parameters of its own, and those are the output.

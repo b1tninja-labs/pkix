@@ -30,12 +30,13 @@ import sigwire.verify
 
 from . import _algorithms as alg
 from . import validity
-from .anchors import TrustAnchor
-from .chain import candidates
+from .anchors import TrustAnchor, anchor_name_constraints
+from .chain import DEFAULT_LIMITS, Limits, iter_candidates
 from .errors import (
     MalformedAlgorithm,
     MalformedCertificate,
     MalformedExtension,
+    PathSearchLimit,
     SignatureInvalid,
     SignaturePolicyRefused,
     SignatureUnsupported,
@@ -122,8 +123,11 @@ class PathInputs:
     (e) initial-policy-mapping-inhibit, (f) initial-explicit-policy and (g)
     initial-any-policy-inhibit. `initial_name_constraints` is (h) and (i) together.
 
-    `revocation` answers step (a)(3) of section 6.1.3. None means the caller decided not to check
-    revocation, and the result says so in `revocation_checked`; it is never read as "not revoked".
+    `revocation` answers step (a)(3) of section 6.1.3. None means no revocation checker was given:
+    every result then says `revocation_checked == False`, and `PathResult.valid` is False for a path
+    the walk otherwise accepts, because "nobody asked" is never read as "not revoked". A caller that
+    has decided not to check revocation says so with `allow_unchecked_revocation=True`, and `valid`
+    then follows the walk; `revocation_checked` stays False so the decision remains visible.
     """
 
     user_initial_policy_set: frozenset[str] | None = None
@@ -137,6 +141,18 @@ class PathInputs:
     #: past this many nodes. None means no bound; the document names no number.
     policy_max_depth: int | None = None
     policy_max_nodes: int | None = None
+    #: The bounds of candidate path discovery in `validate()` (`chain.Limits`): paths, partial paths
+    #: and depth. Hitting one is an "unsupported" answer that names the bound, never a hang.
+    search_limits: Limits = DEFAULT_LIMITS
+    #: RFC 5937 sec. 3.1's enforceTrustAnchorConstraints, for the nameConstraints extension of the
+    #: anchor certificate: true (the default, and the value RFC 5937 requires of an implementation
+    #: with no such setting) makes those constraints the initial subtrees of the walk. A restriction
+    #: given to `load_anchor(name_restriction=...)` is not governed by it and always applies.
+    enforce_trust_anchor_constraints: bool = True
+    #: Accept a path whose revocation status was not checked (no `revocation` checker given). The
+    #: default is False: such a path is `status == "valid"` for sections 6.1.3 to 6.1.5 and
+    #: `valid == False` for the caller who reads the answer.
+    allow_unchecked_revocation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,10 +181,20 @@ class PathResult:
     #: working_public_key_parameters of section 6.1.5(d) for a DSA key, inherited when the
     #: target's own SPKI omits them; None for every other algorithm.
     working_public_key_parameters: asn1core.keys.DsaParameters | None = None
+    #: Whether the caller passed `PathInputs.allow_unchecked_revocation`.
+    unchecked_revocation_allowed: bool = False
 
     @property
     def valid(self) -> bool:
-        return self.status == "valid"
+        """Whether to accept the path: the walk succeeded and revocation was answered or waived.
+
+        `status` is the answer of sections 6.1.3 to 6.1.5; a path whose status is "valid" while
+        `revocation_checked` is False is accepted here only when the caller waived the check with
+        `PathInputs.allow_unchecked_revocation`. Read this, not `status`, to decide.
+        """
+        return self.status == "valid" and (
+            self.revocation_checked or self.unchecked_revocation_allowed
+        )
 
     @property
     def failure(self) -> Step | None:
@@ -238,7 +264,11 @@ def _revocation(walk: _Walk, i: int, request: RevocationRequest, inputs: PathInp
         walk.skipped(i, step, f"{skip} (RFC 9608 sec. 4)")
         return True
     if inputs.revocation is None:
-        walk.skipped(i, step, "no revocation checker given; status not checked")
+        walk.skipped(
+            i,
+            step,
+            "no revocation checker given; status not checked (RFC 5280 sec. 6.1.3(a)(3) was not answered)",
+        )
         return False
     answer = inputs.revocation(request)
     if answer.status == "good":
@@ -309,7 +339,9 @@ def path_walk(
         ]
     except asn1core.Asn1Error as exc:
         step = Step(0, "6.1.1(a) path", "failed", f"not a DER certificate: {exc}")
-        return PathResult("invalid", (step,), None, False, None)
+        return PathResult(
+            "invalid", (step,), None, False, None, None, inputs.allow_unchecked_revocation
+        )
     n = len(certificates)
     walk = _Walk()
     # Section 6.1.2: the state variables, from the trust anchor.
@@ -324,9 +356,25 @@ def path_walk(
     working_parameters = alg.dsa_parameters_of(working_spki)
     constraints = inputs.initial_name_constraints
     max_path_length = n  # (k)
-    revocation_checked = True
+    # With no checker, every result says so, including the ones that stop before step (a)(3).
+    revocation_checked = inputs.revocation is not None
     outcome: PolicyOutcome | None = None
     try:
+        # Section 6.1.1 (h) and (i), as RFC 5937 section 3.2 feeds them from the trust anchor:
+        # the anchor's permitted subtrees intersect, and its excluded subtrees join, the caller's.
+        anchored = anchor_name_constraints(
+            anchor, enforce_certificate_constraints=inputs.enforce_trust_anchor_constraints
+        )
+        if anchored is not None:
+            constraints = constraints.restrict(anchored)
+            walk.ok(
+                0,
+                "6.1.1(h)-(i) trust anchor constraints",
+                "name types permitted: "
+                + (", ".join(sorted(anchored.permitted)) or "-")
+                + "; excluded: "
+                + (", ".join(sorted(anchored.excluded)) or "-"),
+            )
         for i, certificate in enumerate(reversed(certificates), start=1):
             # ---- 6.1.3 basic certificate processing
             _signature(walk, i, certificate, working_spki, inputs, working_parameters)
@@ -402,10 +450,26 @@ def path_walk(
         )
     except _Stop:
         status: PathStatus = "unsupported" if walk.steps[-1].outcome == "unsupported" else "invalid"
-        return PathResult(status, tuple(walk.steps), outcome, revocation_checked, None)
+        return PathResult(
+            status,
+            tuple(walk.steps),
+            outcome,
+            revocation_checked,
+            None,
+            None,
+            inputs.allow_unchecked_revocation,
+        )
     except (MalformedExtension, MalformedCertificate, MalformedAlgorithm) as exc:
         walk.steps.append(Step(0, "extension syntax", "failed", str(exc)))
-        return PathResult("invalid", tuple(walk.steps), outcome, revocation_checked, None)
+        return PathResult(
+            "invalid",
+            tuple(walk.steps),
+            outcome,
+            revocation_checked,
+            None,
+            None,
+            inputs.allow_unchecked_revocation,
+        )
     # Section 6.1.5(c) to (e): the target's key, with its parameters or the inherited ones.
     target_spki = certificates[0].subject_public_key_info
     target_parameters = alg.dsa_parameters_of(target_spki)
@@ -418,6 +482,7 @@ def path_walk(
         revocation_checked,
         target_spki,
         target_parameters,
+        inputs.allow_unchecked_revocation,
     )
 
 
@@ -431,21 +496,34 @@ def validate(
 ) -> PathResult:
     """Discover and validate, RFC 5280 sec. 6: `chain.candidates()`, then `path_walk()` per path.
 
-    Returns the first candidate path that validates. When none does, the answer is the shortest
+    Returns the first candidate path that validates, shortest first. When none does, the answer is the shortest
     candidate's, except that an "unsupported" answer is preferred to an "invalid" one, so a caller
     is told when pkix could not decide. When no candidate path exists, an invalid result says so.
     """
-    paths = candidates(leaf, intermediates, [anchor.issuer for anchor in anchors])
+    inputs = inputs or PathInputs()
     best: PathResult | None = None
-    for path in paths:
-        for anchor in anchors:
-            if not asn1core.names_equal(anchor.issuer, path[-1].issuer):
-                continue
-            result = path_walk(path, anchor, at, inputs)
-            if result.valid:
-                return result
-            if best is None or (best.status == "invalid" and result.status == "unsupported"):
-                best = result
+    try:
+        for path in iter_candidates(
+            leaf,
+            intermediates,
+            [anchor.issuer for anchor in anchors],
+            limits=inputs.search_limits,
+        ):
+            for anchor in anchors:
+                if not asn1core.names_equal(anchor.issuer, path[-1].issuer):
+                    continue
+                result = path_walk(path, anchor, at, inputs)
+                if result.status == "valid":
+                    # The first path the walk accepts; `valid` still says whether revocation
+                    # was answered or waived, and no other path would answer differently.
+                    return result
+                if best is None or (best.status == "invalid" and result.status == "unsupported"):
+                    best = result
+    except PathSearchLimit as exc:
+        # The search was not exhaustive, so neither "no path" nor the best failure so far is the
+        # answer: pkix did not decide, and says which bound it hit.
+        step = Step(0, "6.1.1(a) path discovery", "unsupported", str(exc))
+        return PathResult("unsupported", (step,), None, False, None)
     if best is not None:
         return best
     step = Step(0, "6.1.1(a) path discovery", "failed", "no candidate path reaches a trust anchor")

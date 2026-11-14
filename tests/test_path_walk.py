@@ -63,6 +63,8 @@ def policies(*oids: str) -> tuple[x509.ExtensionType, bool]:
 
 ROOT = certificate(dn("Root"), dn("Root"), [ca(), (CA_USAGE, True)])
 ANCHOR = load_anchor(ROOT.raw)
+# Most tests here pin a step of the walk and have no CRLs to offer: they waive the check by name.
+UNCHECKED = PathInputs(allow_unchecked_revocation=True)
 
 
 def chain(*, ca_ext=None, leaf_ext=(), leaf_issuer="CA", leaf_subject="Leaf"):
@@ -80,7 +82,7 @@ def failed_step(result) -> str:
 
 
 def test_a_well_formed_path_validates_and_records_every_step():
-    result = path_walk(chain(), ANCHOR, AT)
+    result = path_walk(chain(), ANCHOR, AT, UNCHECKED)
     assert result.valid
     assert result.working_public_key == chain()[0].subject_public_key_info
     steps = [(s.index, s.step) for s in result.steps]
@@ -94,7 +96,9 @@ def test_a_well_formed_path_validates_and_records_every_step():
 
 def test_the_policy_limits_of_rfc_9618_sec_6_are_inputs_of_the_walk():
     """Row `policy.limits`: `PathInputs.policy_max_depth` and `policy_max_nodes` fail the policy step."""
-    assert path_walk(chain(), ANCHOR, AT, PathInputs(policy_max_depth=2)).valid
+    assert path_walk(
+        chain(), ANCHOR, AT, PathInputs(policy_max_depth=2, allow_unchecked_revocation=True)
+    ).valid
     shallow = path_walk(chain(), ANCHOR, AT, PathInputs(policy_max_depth=1))
     assert shallow.status == "invalid"
     assert failed_step(shallow) == "6.1.3(d)-6.1.5(g) policy (RFC 9618)"
@@ -104,7 +108,9 @@ def test_the_policy_limits_of_rfc_9618_sec_6_are_inputs_of_the_walk():
     asserting = chain(
         ca_ext=[ca(), (CA_USAGE, True), policies(POLICY)], leaf_ext=[policies(POLICY)]
     )
-    assert path_walk(asserting, ANCHOR, AT, PathInputs(policy_max_nodes=50)).valid
+    assert path_walk(
+        asserting, ANCHOR, AT, PathInputs(policy_max_nodes=50, allow_unchecked_revocation=True)
+    ).valid
     tight = path_walk(asserting, ANCHOR, AT, PathInputs(policy_max_nodes=1))
     assert tight.status == "invalid"
     assert tight.failure is not None
@@ -137,7 +143,7 @@ def test_an_unknown_critical_extension_fails_and_a_non_critical_one_does_not():
     assert failed_step(path_walk(chain(leaf_ext=[(unknown, True)]), ANCHOR, AT)) == (
         "6.1.5(f) critical extensions"
     )
-    assert path_walk(chain(leaf_ext=[(unknown, False)]), ANCHOR, AT).valid
+    assert path_walk(chain(leaf_ext=[(unknown, False)]), ANCHOR, AT, UNCHECKED).valid
 
 
 def test_an_issuer_that_is_not_the_working_issuer_name_breaks_the_path():
@@ -163,7 +169,7 @@ def test_excluded_subtree_rejects_the_leaf():
 
 
 def test_initial_explicit_policy_needs_a_policy_on_every_certificate():
-    inputs = PathInputs(initial_explicit_policy=True)
+    inputs = PathInputs(initial_explicit_policy=True, allow_unchecked_revocation=True)
     assert failed_step(path_walk(chain(), ANCHOR, AT, inputs)).startswith("6.1.3(d)")
     with_policy = chain(
         ca_ext=[ca(), (CA_USAGE, True), policies(POLICY)], leaf_ext=[policies(POLICY)]
@@ -235,9 +241,9 @@ def test_a_crl_pkix_cannot_verify_is_unsupported_not_good():
 
 def test_validate_discovers_the_path_through_the_pool():
     leaf, intermediate = chain()
-    result = validate(leaf, [ANCHOR], AT, intermediates=[intermediate])
+    result = validate(leaf, [ANCHOR], AT, UNCHECKED, intermediates=[intermediate])
     assert result.valid
-    nowhere = validate(leaf, [ANCHOR], AT)
+    nowhere = validate(leaf, [ANCHOR], AT, UNCHECKED)
     assert nowhere.status == "invalid"
     assert failed_step(nowhere) == "6.1.1(a) path discovery"
 
@@ -250,3 +256,45 @@ def test_key_usage_is_read_by_asn1core_and_a_trailing_zero_bit_is_refused():
     trailing = asn1core.Extension((2, 5, 29, 15), True, bytes.fromhex("03020006"), b"")
     with pytest.raises(MalformedExtension, match=r"11\.2\.2"):
         parse_key_usage(trailing)
+
+
+# --- review B finding 8 (ROADMAP row `result.revocation_unchecked`) ----------------------------------
+
+
+def test_a_path_with_no_revocation_checker_is_not_valid_unless_the_caller_waives_the_check():
+    """`path_walk(revocation=None)` used to answer `valid == True` and leave the caller to read
+    `revocation_checked`. The secure default is the other way round: unchecked is not accepted."""
+    result = path_walk(chain(), ANCHOR, AT)
+    assert result.status == "valid"  # sections 6.1.3 to 6.1.5 held
+    assert result.revocation_checked is False
+    assert result.valid is False
+    assert PathInputs().allow_unchecked_revocation is False
+
+    waived = path_walk(chain(), ANCHOR, AT, PathInputs(allow_unchecked_revocation=True))
+    assert waived.valid is True
+    assert waived.revocation_checked is False  # the waiver stays visible in the answer
+    assert waived.unchecked_revocation_allowed is True
+    step = next(s for s in waived.steps if s.step == "6.1.3(a)(3) revocation")
+    assert step.outcome == "skipped"
+
+
+def test_every_result_says_revocation_was_not_checked_when_no_checker_was_given():
+    # A failure before step (a)(3) is reached used to report revocation_checked True.
+    broken = path_walk(chain(leaf_issuer="Someone Else"), ANCHOR, AT)
+    assert broken.status == "invalid"
+    assert broken.revocation_checked is False
+    late = NOT_BEFORE.replace(tzinfo=datetime.UTC) + datetime.timedelta(days=4000)
+    assert path_walk(chain(), ANCHOR, late).revocation_checked is False
+    unreadable = path_walk([b"not a certificate"], ANCHOR, AT)
+    assert unreadable.revocation_checked is False
+    assert unreadable.valid is False
+
+
+def test_validate_reports_the_unchecked_path_as_not_valid_too():
+    leaf, intermediate = chain()
+    answer = validate(leaf, [ANCHOR], AT, intermediates=[intermediate])
+    assert answer.status == "valid"
+    assert not answer.valid
+    assert answer.revocation_checked is False
+    checked = PathInputs(revocation=CrlChecker([_crl("Root"), _crl("CA")]))
+    assert validate(leaf, [ANCHOR], AT, checked, intermediates=[intermediate]).valid

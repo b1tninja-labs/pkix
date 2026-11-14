@@ -13,6 +13,7 @@ __all__ = [
     "MalformedAlgorithm",
     "MalformedCertificate",
     "MalformedExtension",
+    "PathSearchLimit",
     "PkixError",
     "SignatureInvalid",
     "SignaturePolicyRefused",
@@ -93,3 +94,20 @@ class UnsupportedConstraint(PkixError):
     appears in a later certificate, the application "MUST either process the constraint or reject the
     certificate". This is the rejection, and it is distinct from "the name violates the constraint".
     """
+
+
+class PathSearchLimit(PkixError):
+    """Candidate path discovery stopped at a bound of `chain.Limits` before it could finish.
+
+    A hostile pool of intermediates can describe more candidate paths than any verifier should try
+    (n certificates sharing one name give n! orderings). The search is bounded, and this is the
+    bound being hit: it is a statement about the search and not about the certificates, so a caller
+    must not read it as "no path exists" and must not read it as "a path exists". `limit` names the
+    bound (`max_paths` or `max_nodes`) and `value` is its setting.
+    """
+
+    def __init__(self, limit: str, value: int, detail: str = "") -> None:
+        self.limit = limit
+        self.value = value
+        message = f"candidate path search stopped at Limits.{limit} = {value}"
+        super().__init__(f"{message}: {detail}" if detail else message)

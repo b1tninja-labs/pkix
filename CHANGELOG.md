@@ -4,7 +4,40 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Security
+
+From the round-11 review of the validators (review B). Two of these change what a caller sees.
+
+- **Secure-by-default change: an unchecked path is no longer `valid`.** `path_walk` and `validate` with no
+  `PathInputs.revocation` checker now report `revocation_checked == False` in every result (it used to read
+  True for a path that failed before step (a)(3)), and `PathResult.valid` is False for a path the walk
+  accepts. `status` is still the answer of RFC 5280 sections 6.1.3 to 6.1.5 ("valid"), so a caller that read
+  `status` keeps seeing it; read `valid` to decide. A caller that has decided not to check revocation passes
+  `PathInputs(allow_unchecked_revocation=True)`; `revocation_checked` stays False so the decision is visible.
+  Callers (and tests) that relied on the old `valid` must pass the flag or a `CrlChecker`.
+- **Secure-by-default change: trust anchor constraints are enforced.** A nameConstraints extension on the
+  anchor certificate and the restriction given to `load_anchor(name_restriction=)` become the initial
+  permitted and excluded subtrees of the walk (RFC 5280 section 6.1.1 (h) and (i), RFC 5937 section 3.2). The
+  certificate's extension can be switched off with `PathInputs(enforce_trust_anchor_constraints=False)`; the
+  restriction cannot. `load_anchor` now refuses a restriction it cannot turn into a subtree (`ValueError`).
+- `chain.candidates()` and `validate()` were exponential in the intermediate pool (10 certificates sharing one
+  name took 14.8 s; 9 produced 260,650 paths). Discovery is breadth first and pruned, bounded by the new
+  `chain.Limits` (`max_depth`, `max_paths`, `max_nodes`); a pool that exceeds them raises `PathSearchLimit`
+  from `candidates()` and `iter_candidates()` and is an "unsupported" answer naming the bound from
+  `validate()` (`PathInputs.search_limits`).
+- A critical name constraint whose base is an SmtpUTF8Mailbox otherName was filed under a key nothing looked up
+  and constrained nothing; it is now the rfc822Name constraint of RFC 9598 section 6 (a mailbox base is
+  "unsupported" under RFC 9549 section 2.2, never a pass).
+- A dNSName with a trailing dot and a URI containing a backslash, space or control character are
+  `MalformedExtension` under a constraint of their name type, as is a constraint base spelled that way; the
+  textual comparison used to let them past an exclusion.
+
 ### Added
+
+- `chain.Limits`, `chain.iter_candidates()`, `errors.PathSearchLimit`, `anchors.anchor_name_constraints()`,
+  `PathInputs.search_limits`, `.enforce_trust_anchor_constraints` and `.allow_unchecked_revocation`, and
+  `PathResult.unchecked_revocation_allowed` (rows `chain.iter_candidates()`, `anchors.anchor_name_constraints()`,
+  `result.revocation_unchecked`).
 
 - `pkix.identity`: RFC 9525 service-identity matching of a server certificate (DNS-ID and IP-ID against the
   subjectAltName, wildcards, IDNA through `idnawire`, no Common Name fallback), with `InvalidReferenceIdentifier`

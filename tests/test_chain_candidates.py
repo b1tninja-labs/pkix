@@ -11,7 +11,9 @@ name spelled differently -- and where a test needs a signature, it comes from `c
 from __future__ import annotations
 
 import datetime
+import itertools
 import pathlib
+import time
 
 import asn1core
 import pytest
@@ -20,7 +22,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from pkix.chain import candidates, may_issue
+from pkix.anchors import load_anchor
+from pkix.chain import Limits, candidates, iter_candidates, may_issue
+from pkix.errors import PathSearchLimit
+from pkix.result import PathInputs, validate
+
+AT = datetime.datetime(2025, 6, 1, tzinfo=datetime.UTC)
 
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 
@@ -55,8 +62,12 @@ def mint(
     key: ec.EllipticCurvePrivateKey,
     issuer_key: ec.EllipticCurvePrivateKey,
     path_length: int | None = None,
+    key_identifiers: bool = False,
 ) -> asn1core.Certificate:
-    """A v3 certificate with basicConstraints, signed here because pkix never signs."""
+    """A v3 certificate with basicConstraints, signed here because pkix never signs.
+
+    `key_identifiers` adds a subjectKeyIdentifier for `key` and an authorityKeyIdentifier for
+    `issuer_key`, the pair discovery uses to order candidates."""
     builder = (
         x509.CertificateBuilder()
         .subject_name(name(subject))
@@ -67,6 +78,13 @@ def mint(
         .not_valid_after(_NOT_BEFORE + datetime.timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=ca, path_length=path_length), critical=True)
     )
+    if key_identifiers:
+        builder = builder.add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+        ).add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
+            critical=False,
+        )
     signing_key = issuer_key
     issued = builder.sign(signing_key, hashes.SHA256())
     # cryptography 50.x hands back an x509.Certificate, not the bytes: it has to be serialised
@@ -220,3 +238,110 @@ def test_a_foreign_certificate_type_is_refused(served: list, x1: asn1core.Certif
         candidates(borrowed, served[1:], [x1])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="anchor"):
         candidates(served[0], served[1:], ["CN=Some CA"])  # type: ignore[list-item]
+
+
+# --- a hostile pool (review B finding 1, ROADMAP row `chain.iter_candidates()`) ----------------------
+#
+# n certificates that all share one name make n! orderings of the pool: the review measured 10 of
+# them at 14.8 s and 9 at 260,650 candidate paths before any signature was checked. The search is
+# now breadth first over a graph pruned to what can still reach an anchor, and `Limits` bounds the
+# number of paths and of partial paths it will build.
+
+
+def _same_name_pool(keys: list, count: int) -> tuple[asn1core.Certificate, list]:
+    leaf = mint("leaf.test", "X", ca=False, serial=1000, key=keys[2], issuer_key=keys[1])
+    pool = [
+        mint("X", "X", ca=True, serial=2000 + n, key=keys[1], issuer_key=keys[1])
+        for n in range(count)
+    ]
+    return leaf, pool
+
+
+def test_ten_same_name_cas_with_no_reachable_anchor_return_at_once(keys: list) -> None:
+    leaf, pool = _same_name_pool(keys, 10)
+    root = mint("Test Root", "Test Root", ca=True, serial=1, key=keys[0], issuer_key=keys[0])
+    started = time.perf_counter()
+    assert candidates(leaf, pool, [root]) == []  # a dead end is pruned, not enumerated
+    assert time.perf_counter() - started < 0.5
+
+
+def test_nine_same_name_cas_do_not_enumerate_every_ordering(keys: list) -> None:
+    leaf, pool = _same_name_pool(keys, 9)
+    started = time.perf_counter()
+    with pytest.raises(PathSearchLimit) as raised:
+        candidates(leaf, pool, [pool[0].subject])
+    assert time.perf_counter() - started < 0.5
+    assert raised.value.limit == "max_paths"
+    assert raised.value.value == Limits().max_paths  # the documented default, named in the error
+    # The paths produced before the bound was hit are the shortest ones.
+    produced = list(itertools.islice(iter_candidates(leaf, pool, [pool[0].subject]), 5))
+    assert [len(path) for path in produced] == [1, 2, 2, 2, 2]
+
+
+def test_the_bounds_are_the_callers_to_set(keys: list) -> None:
+    leaf, pool = _same_name_pool(keys, 9)
+    with pytest.raises(PathSearchLimit) as raised:
+        candidates(leaf, pool, [pool[0].subject], limits=Limits(max_paths=1000, max_nodes=50))
+    assert raised.value.limit == "max_nodes"
+    roomy = candidates(leaf, pool[:3], [pool[0].subject], limits=Limits(max_paths=1000))
+    assert len(roomy) == 1 + 3 + 6 + 6  # the leaf alone, then every ordering of 1, 2 and 3
+    for bad in ("max_depth", "max_paths", "max_nodes"):
+        with pytest.raises(ValueError, match=bad):
+            Limits(**{bad: 0})
+
+
+def test_the_shortest_path_comes_first_even_when_the_pool_lists_the_long_one_first(
+    keys: list,
+) -> None:
+    root = mint("Test Root", "Test Root", ca=True, serial=1, key=keys[0], issuer_key=keys[0])
+    mid = mint("Mid CA", "Test Root", ca=True, serial=2, key=keys[1], issuer_key=keys[0])
+    low = mint("Low CA", "Mid CA", ca=True, serial=3, key=keys[2], issuer_key=keys[1])
+    direct = mint("Low CA", "Test Root", ca=True, serial=5, key=keys[2], issuer_key=keys[0])
+    leaf = mint("leaf.test", "Low CA", ca=False, serial=4, key=keys[3], issuer_key=keys[2])
+    paths = candidates(leaf, [low, mid, direct], [root])
+    assert [len(path) for path in paths] == [2, 3]
+    assert paths[0][1].serial == 5
+
+
+def test_a_matching_authority_key_identifier_is_tried_first(keys: list) -> None:
+    root = mint("Test Root", "Test Root", ca=True, serial=1, key=keys[0], issuer_key=keys[0])
+    decoy = mint(
+        "Cross CA", "Test Root", ca=True, serial=2, key=keys[3], issuer_key=keys[0],
+        key_identifiers=True,
+    )  # fmt: skip
+    real = mint(
+        "Cross CA", "Test Root", ca=True, serial=3, key=keys[1], issuer_key=keys[0],
+        key_identifiers=True,
+    )  # fmt: skip
+    leaf = mint(
+        "leaf.test", "Cross CA", ca=False, serial=4, key=keys[2], issuer_key=keys[1],
+        key_identifiers=True,
+    )  # fmt: skip
+    paths = candidates(leaf, [decoy, real], [root])
+    assert [path[1].serial for path in paths] == [3, 2]
+
+
+def test_validate_on_a_hostile_pool_answers_unsupported_with_the_named_bound(keys: list) -> None:
+    leaf, pool = _same_name_pool(keys, 10)
+    # Named X, so every ordering of the pool is a candidate; keyed otherwise, so none of them verifies.
+    anchor = load_anchor(mint("X", "X", ca=True, serial=1, key=keys[0], issuer_key=keys[0]).raw)
+    started = time.perf_counter()
+    answer = validate(leaf, [anchor], AT, intermediates=pool)
+    assert time.perf_counter() - started < 5
+    assert answer.status == "unsupported"
+    failure = answer.failure
+    assert failure is not None
+    assert "max_paths" in failure.detail
+    assert not answer.valid
+
+
+def test_validate_finds_the_short_valid_path_among_many_same_name_decoys(keys: list) -> None:
+    leaf, pool = _same_name_pool(keys, 20)
+    anchor = load_anchor(mint("X", "X", ca=True, serial=1, key=keys[1], issuer_key=keys[1]).raw)
+    started = time.perf_counter()
+    answer = validate(
+        leaf, [anchor], AT, PathInputs(allow_unchecked_revocation=True), intermediates=pool
+    )
+    assert time.perf_counter() - started < 1
+    assert answer.valid
+    assert [step.index for step in answer.steps if step.step.startswith("6.1.3(a)(1)")] == [1]

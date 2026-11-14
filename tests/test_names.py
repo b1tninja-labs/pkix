@@ -481,3 +481,98 @@ def test_email_in_the_subject_is_constrained_when_there_is_no_alt_name():
         dn("u", email="u@example.org"), dn("ca"), [_alt(x509.DNSName("a.example.com"))]
     )
     assert check_certificate(with_alt, constraints, final=True) == ()
+
+
+# --- review B findings 3 and 4 (ROADMAP rows `names.smtp_utf8_base` and `names.malformed_refused`) ---
+
+
+def _constraint_certificate(
+    *,
+    permitted: list[x509.GeneralName] | None = None,
+    excluded: list[x509.GeneralName] | None = None,
+):
+    return certificate(
+        dn("ca"),
+        dn("root"),
+        [(x509.NameConstraints(permitted, excluded), True)],
+    )
+
+
+def test_a_constraint_whose_base_is_an_smtp_utf8_mailbox_is_filed_under_rfc822_name():
+    """RFC 9598 sec. 6 applies the rfc822Name constraints to SmtpUTF8Mailbox, and a base written as
+    that otherName used to be stored under "SmtpUTF8Mailbox", a key no name is ever looked up by,
+    so a critical constraint silently constrained nothing."""
+    ca = _constraint_certificate(permitted=[_mailbox_san("x@only.example")])
+    parsed = parse_name_constraints(ca.extension("2.5.29.30"))
+    assert parsed is not None
+    assert list(parsed.permitted) == ["rfc822Name"]
+    excluded = _constraint_certificate(excluded=[_mailbox_san("x@evil.example")])
+    parsed_excluded = parse_name_constraints(excluded.extension("2.5.29.30"))
+    assert parsed_excluded is not None
+    assert list(parsed_excluded.excluded) == ["rfc822Name"]
+
+
+@pytest.mark.parametrize(
+    "san",
+    [_mailbox_san("u@evil.example"), x509.RFC822Name("u@evil.example")],
+    ids=["SmtpUTF8Mailbox", "rfc822Name"],
+)
+def test_such_a_constraint_is_applied_to_both_forms_and_a_mailbox_base_is_unsupported(san):
+    """The base carries a local part, which RFC 9549 sec. 2.2 removed from rfc822Name constraints,
+    so the answer for a name of either form is the same refusal and never a pass."""
+    ca = _constraint_certificate(permitted=[_mailbox_san("x@only.example")])
+    constraints = parse_name_constraints(ca.extension("2.5.29.30"))
+    assert constraints is not None
+    leaf = certificate(dn("leaf"), dn("ca"), [_alt(san)])
+    with pytest.raises(UnsupportedConstraint, match="mailbox"):
+        check_certificate(leaf, constraints, final=True)
+
+
+@pytest.mark.parametrize("name", ["www.example.com.", "example.com.", "www.example.com.."])
+def test_a_dns_name_with_a_trailing_dot_is_refused_under_a_dns_constraint(name):
+    """A trailing dot is not preferred name syntax (RFC 5280 sec. 4.2.1.6), and a textual
+    comparison let `www.example.com.` through an exclusion of `example.com`."""
+    with pytest.raises(MalformedExtension, match="trailing"):
+        holds("dNSName", name, exclude("dNSName", "example.com"))
+    with pytest.raises(MalformedExtension, match="trailing"):
+        holds("dNSName", name, permit("dNSName", "example.com"))
+    leaf = certificate(dn("leaf"), dn("ca"), [_alt(x509.DNSName(name))])
+    with pytest.raises(MalformedExtension):
+        check_certificate(leaf, exclude("dNSName", "example.com"), final=True)
+
+
+def test_a_dns_constraint_base_with_a_trailing_dot_is_refused_when_parsed():
+    ca = _constraint_certificate(excluded=[x509.DNSName("example.com.")])
+    with pytest.raises(MalformedExtension, match="trailing"):
+        parse_name_constraints(ca.extension("2.5.29.30"))
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        r"http://evil.com\@ok.example.net/x",
+        r"http://ok.example.net\evil.com/",
+        "http://a b.example/",
+    ],
+)
+def test_a_uri_with_a_backslash_or_a_space_is_refused_under_a_uri_constraint(uri):
+    """RFC 3986 forbids the backslash, and a parser that reads it as a path separator takes
+    `evil.com` for the host where pkix took the text after the last `@`."""
+    with pytest.raises(MalformedExtension, match="URI"):
+        holds("uniformResourceIdentifier", uri, exclude("uniformResourceIdentifier", "evil.com"))
+    with pytest.raises(MalformedExtension, match="URI"):
+        holds(
+            "uniformResourceIdentifier", uri, permit("uniformResourceIdentifier", "ok.example.net")
+        )
+    leaf = certificate(dn("leaf"), dn("ca"), [_alt(x509.UniformResourceIdentifier(uri))])
+    with pytest.raises(MalformedExtension):
+        check_certificate(leaf, exclude("uniformResourceIdentifier", "evil.com"), final=True)
+
+
+def test_well_formed_neighbours_of_the_refused_names_are_still_compared():
+    excluded = exclude("dNSName", "example.com")
+    assert not holds("dNSName", "www.example.com", excluded)
+    assert holds("dNSName", "www.example.org", excluded)
+    uri = exclude("uniformResourceIdentifier", "evil.com")
+    assert not holds("uniformResourceIdentifier", "http://evil.com/x", uri)
+    assert holds("uniformResourceIdentifier", "http://ok.example.net/x?q=a%5Cb", uri)
