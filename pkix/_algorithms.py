@@ -22,7 +22,8 @@ Row `algorithms.ml_dsa` (2026-11-14): RFC 9881 sections 2, 3 and 4 and Appendix 
 signature sizes of FIPS 204 section 4, Table 2. `asn1core.keys` returns an ML-DSA key as `UnknownKey`
 with the BIT STRING content untouched, which is exactly the raw encoding RFC 9881 section 4 puts there
 ("no ASN.1 wrapping"), so pkix checks the parameters and the length and keeps the octets, as it does
-for Ed25519 and Ed448.
+for Ed25519 and Ed448. All three parameter sets verify through `sigwire.verify.mldsa`
+(`verify_mldsa44`, `verify_mldsa65`, `verify_mldsa87`, sigwire a9251b0).
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ __all__ = [
     "ED448",
     "ED25519",
     "ML_DSA_44",
+    "ML_DSA_65",
+    "ML_DSA_87",
     "RSA_PKCS1V15",
     "RSA_PSS",
     "AlgorithmId",
@@ -73,6 +76,8 @@ ED25519 = "ed25519"
 ED448 = "ed448"
 DSA = "dsa"
 ML_DSA_44 = "ml-dsa-44"
+ML_DSA_65 = "ml-dsa-65"
+ML_DSA_87 = "ml-dsa-87"
 
 _SEQUENCE = Tag(16, True, TagClass.universal)
 _INTEGER = Tag(2, False, TagClass.universal)
@@ -101,6 +106,7 @@ _ML_DSA_NAMES = {ID_ML_DSA_44: "ML-DSA-44", ID_ML_DSA_65: "ML-DSA-65", ID_ML_DSA
 # RFC 9881 section 4: ML-DSA-44-PublicKey SIZE (1312), -65 SIZE (1952), -87 SIZE (2592) (erratum
 # 8699 corrects Appendix A's 2602 to the 2592 of section 4); FIPS 204 Table 2 agrees.
 _ML_DSA_KEY_SIZES = {ID_ML_DSA_44: 1312, ID_ML_DSA_65: 1952, ID_ML_DSA_87: 2592}
+_ML_DSA_SCHEMES = {ID_ML_DSA_44: ML_DSA_44, ID_ML_DSA_65: ML_DSA_65, ID_ML_DSA_87: ML_DSA_87}
 
 _HASH_OIDS = {
     "1.3.14.3.2.26": "sha1",
@@ -197,8 +203,9 @@ class RsaPssKey:
 
 @dataclass(frozen=True, slots=True)
 class MlDsaKey:
-    """An ML-DSA key (RFC 9881 section 4): ``parameter_set`` is "ML-DSA-44" and ``public`` the raw
-    pkEncode output of FIPS 204 Algorithm 22, the BIT STRING content with no ASN.1 wrapping."""
+    """An ML-DSA key (RFC 9881 section 4): ``parameter_set`` is "ML-DSA-44", "ML-DSA-65" or
+    "ML-DSA-87" and ``public`` the raw pkEncode output of FIPS 204 Algorithm 22, the BIT STRING
+    content with no ASN.1 wrapping."""
 
     parameter_set: str
     public: bytes
@@ -386,12 +393,7 @@ def decode_signature_algorithm(raw: bytes) -> SignatureScheme:
             raise MalformedAlgorithm(
                 f"{_ML_DSA_NAMES[oid]} parameters MUST be absent (RFC 9881 sections 2 and 3)"
             )
-        if oid != ID_ML_DSA_44:
-            # sigwire[verify] offers pure ML-DSA-44 only (sigwire.verify.mldsa).
-            raise SignatureUnsupported(
-                f"{_ML_DSA_NAMES[oid]} is not verified: sigwire[verify] offers ML-DSA-44 only"
-            )
-        return SignatureScheme(algorithm, ML_DSA_44, None)
+        return SignatureScheme(algorithm, _ML_DSA_SCHEMES[oid], None)
     raise SignatureUnsupported(f"signature algorithm {oid} is not one pkix verifies")
 
 
@@ -444,7 +446,7 @@ def decode_public_key(spki: bytes) -> PublicKey:
 
     What is pkix's: which of those keys it verifies with. A compressed EC point is decompressed by
     `sigwire.verify.ecdsa.decompress` (RFC 5480 section 2.2 makes it a MAY). A curve other than
-    P-256, P-384 and P-521, ML-DSA-65 and ML-DSA-87 and every other algorithm are
+    P-256, P-384 and P-521 and every other algorithm are
     `SignatureUnsupported`. A DSA key without parameters is returned with ``parameters`` None; the
     caller supplies the inherited ones (RFC 5280 section 6.1.4(e)).
 
@@ -518,8 +520,6 @@ def _ml_dsa_key(oid: str, parameters: Node | None, key: asn1core.keys.UnknownKey
         raise MalformedAlgorithm(
             f"{name} public key is {len(key.key_bits)} octets, RFC 9881 section 4 says {expected}"
         )
-    if oid != ID_ML_DSA_44:
-        raise SignatureUnsupported(f"{name} is not verified: sigwire[verify] offers ML-DSA-44 only")
     return MlDsaKey(name, key.key_bits)
 
 

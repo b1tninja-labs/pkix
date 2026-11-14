@@ -6,7 +6,7 @@ Step (a)(2) is `check_validity`: "The certificate validity period includes the c
 Step (a)(3), revocation, is `revocation.status_of`; step (a)(4), the issuer name, is `chain`.
 
 The arithmetic of step (a)(1) is `sigwire[verify]`'s (verify-only RSA, ECDSA, Ed25519, Ed448 and
-ML-DSA-44 over integers and bytes); this module reads the certificate with `asn1core`, decides which verification the
+ML-DSA-44, -65 and -87 over integers and bytes); this module reads the certificate with `asn1core`, decides which verification the
 signatureAlgorithm asks for, and refuses everything it cannot decide. `cryptography` is not used.
 
 This cited section 6.2 until 2026-11-07; section 6.2 is "Using the Path Validation Algorithm", and the
@@ -115,7 +115,8 @@ class SignatureResult:
 
     #: The signatureAlgorithm OID, dotted.
     algorithm: str
-    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519", "ed448", "dsa", "ml-dsa-44".
+    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519", "ed448", "dsa", "ml-dsa-44",
+    #: "ml-dsa-65", "ml-dsa-87".
     scheme: str
     hash_name: str | None
     #: "RSA-2048", "P-256", "Ed25519", "Ed448", "ML-DSA-44": the issuer key that verified it.
@@ -272,6 +273,15 @@ _POLICY_NAMES = {
     alg.ED448: sigwire.verify.policy.ED448,
     alg.DSA: sigwire.verify.policy.DSA,
     alg.ML_DSA_44: sigwire.verify.policy.ML_DSA_44,
+    alg.ML_DSA_65: sigwire.verify.policy.ML_DSA_65,
+    alg.ML_DSA_87: sigwire.verify.policy.ML_DSA_87,
+}
+
+# RFC 9881 section 2: the three parameter sets, each verified by its own sigwire function.
+_ML_DSA_VERIFIERS = {
+    alg.ML_DSA_44: ("ML-DSA-44", sigwire.verify.mldsa.verify_mldsa44),
+    alg.ML_DSA_65: ("ML-DSA-65", sigwire.verify.mldsa.verify_mldsa65),
+    alg.ML_DSA_87: ("ML-DSA-87", sigwire.verify.mldsa.verify_mldsa87),
 }
 
 
@@ -409,18 +419,20 @@ def _verify(
             sigwire.verify.eddsa.verify_ed448(key.public, message, signature, policy=policy),
             "Ed448",
         )
-    if scheme.scheme == alg.ML_DSA_44:
+    if scheme.scheme in _ML_DSA_VERIFIERS:
         # RFC 9881 section 3: the signature is computed over the DER TBSCertificate/TBSCertList
         # and "The optional context string (ctx) ... is left to its default value: the empty
         # string", i.e. pure ML-DSA (FIPS 204 Algorithm 3), sigwire's default context. A signature
-        # that is not 2420 octets (FIPS 204 Table 2) is False inside sigwire, and a backend
-        # without ML-DSA is sigwire's `Unsupported`, which is `SignatureUnsupported` here.
-        if not isinstance(key, alg.MlDsaKey) or key.parameter_set != "ML-DSA-44":
-            raise SignatureInvalid("ml-dsa-44 signature but the issuer key is not ML-DSA-44")
-        return (
-            sigwire.verify.mldsa.verify_mldsa44(key.public, message, signature, policy=policy),
-            key.parameter_set,
-        )
+        # whose length is not the parameter set's (FIPS 204 Table 2: 2420, 3309, 4627 octets) is
+        # False inside sigwire, and a backend without ML-DSA is sigwire's `Unsupported`, which is
+        # `SignatureUnsupported` here. The key must be of the signature's own parameter set: an
+        # ML-DSA-65 signature under an ML-DSA-44 key is no signature of that key.
+        parameter_set, verifier = _ML_DSA_VERIFIERS[scheme.scheme]
+        if not isinstance(key, alg.MlDsaKey) or key.parameter_set != parameter_set:
+            raise SignatureInvalid(
+                f"{scheme.scheme} signature but the issuer key is not {parameter_set}"
+            )
+        return verifier(key.public, message, signature, policy=policy), key.parameter_set
     if not isinstance(key, alg.Ed25519Key):
         raise SignatureInvalid("ed25519 signature but the issuer key is not Ed25519")
     return (
