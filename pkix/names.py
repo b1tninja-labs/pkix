@@ -425,7 +425,9 @@ def _refuse_malformed_mailbox_host(mailbox: str, host: str) -> None:
 
 
 def _domain_component_form(value: str) -> str:
-    """One domainComponent value as RFC 9549 section 2.4 has it compared: a U-label becomes its A-label.
+    """One domainComponent value for comparison under a directoryName constraint: a U-label becomes its
+    A-label. RFC 9549 section 2.4 makes conversion the writer's duty (the value is an IA5String); reading
+    a non-conforming U-label this way is pkix's decision.
 
     An all-ASCII value is returned unchanged. A value with a non-ASCII character must be a single valid
     IDNA 2008 U-label ("Each domainComponent attribute represents a single label"); anything else is
