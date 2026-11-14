@@ -9,6 +9,7 @@ whether a policy declined to look. The classes below keep those apart, and every
 from __future__ import annotations
 
 __all__ = [
+    "InvalidReferenceIdentifier",
     "MalformedAlgorithm",
     "MalformedCertificate",
     "MalformedExtension",
@@ -74,6 +75,14 @@ class MalformedExtension(PkixError, ValueError):
     Raised by `pkix.extensions` and `pkix.names` when a decoder is handed bytes that are not a
     well-formed value of the extension's type. A caller must not read it as "the extension is
     absent": a path with a malformed extension has not been validated.
+    """
+
+
+class InvalidReferenceIdentifier(PkixError, ValueError):
+    """The host a caller asked a certificate to match is not an FQDN or an IP address (RFC 9525 section 6.1).
+
+    Raised by `pkix.identity` before any certificate is read. It is the caller's input that is wrong,
+    which is why it is an exception and not a mismatch: "no match" is a statement about the certificate.
     """
 
 

@@ -6,6 +6,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `pkix.identity`: RFC 9525 service-identity matching of a server certificate (DNS-ID and IP-ID against the
+  subjectAltName, wildcards, IDNA through `idnawire`, no Common Name fallback), with `InvalidReferenceIdentifier`
+  (rows `identity.verify_service_identity`, `identity.srv_uri`, `identity.wildcard_public_suffix`).
 - `CrlChecker(explicit_deltas=True)` and `RevocationAnswer.reason_code`, `revocation_date` and `on_delta`
   (rows `revocation.crl_explicit_delta`, `revocation.answer_details`), proposed by revokekit.
 - `names.mailbox_domain_form`, `mailbox_comparison_form` and `mailboxes_equivalent`: the RFC 9598 section 5
