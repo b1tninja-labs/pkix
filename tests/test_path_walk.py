@@ -169,6 +169,20 @@ def test_a_key_usage_without_key_cert_sign_is_rejected():
     assert failed_step(result) == "6.1.4(n) key usage"
 
 
+def test_an_ec_key_asserting_key_encipherment_is_rejected_for_its_key_type():
+    """RFC 8813 section 3: keyEncipherment MUST NOT be asserted with id-ecPublicKey. Checked for every
+    certificate of the path (the fixtures here carry P-256 keys), intermediate and target alike."""
+    bad_ca = path_walk(
+        chain(ca_ext=[ca(), usage(key_cert_sign=True, key_encipherment=True)]), ANCHOR, AT
+    )
+    assert failed_step(bad_ca) == "4.2.1.3 key usage for the key type"
+    bad_leaf = path_walk(
+        chain(leaf_ext=[usage(digital_signature=True, key_encipherment=True)]), ANCHOR, AT
+    )
+    assert failed_step(bad_leaf) == "4.2.1.3 key usage for the key type"
+    assert path_walk(chain(leaf_ext=[usage(digital_signature=True)]), ANCHOR, AT, UNCHECKED).valid
+
+
 def test_an_unknown_critical_extension_fails_and_a_non_critical_one_does_not():
     unknown = x509.UnrecognizedExtension(oid("1.3.6.1.4.1.99999.99"), b"\x05\x00")
     assert failed_step(path_walk(chain(leaf_ext=[(unknown, True)]), ANCHOR, AT)) == (

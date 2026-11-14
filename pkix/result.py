@@ -50,6 +50,7 @@ from .extensions import (
     KEY_USAGE,
     POLICY_CONSTRAINTS,
     POLICY_MAPPINGS,
+    check_certificate_key_usage,
     duplicate_extension,
     parse_basic_constraints,
     parse_key_usage,
@@ -292,6 +293,18 @@ def _unique_extensions(walk: _Walk, i: int, certificate: asn1core.Certificate) -
     walk.ok(i, "4.2 extension uniqueness")
 
 
+def _key_usage_for_key(walk: _Walk, i: int, certificate: asn1core.Certificate) -> None:
+    """keyUsage against the subject key's type: RFC 5280 section 4.2.1.3 with RFC 5480 section 3
+    (verified erratum 6670) and RFC 8813 section 3 for EC keys, RFC 9295 section 3 for X25519, X448,
+    Ed25519 and Ed448. Section 6.1.3 has no letter for it; it runs for every certificate, the target
+    included, because the EdDSA rules depend on whether the subject is a CA."""
+    try:
+        check_certificate_key_usage(certificate)
+    except MalformedExtension as exc:
+        raise walk.fail(i, "4.2.1.3 key usage for the key type", str(exc)) from exc
+    walk.ok(i, "4.2.1.3 key usage for the key type")
+
+
 def _critical(walk: _Walk, i: int, certificate: asn1core.Certificate, step: str) -> None:
     for ext in certificate.extensions:
         if ext.critical and ext.dotted_oid not in PROCESSED_EXTENSIONS:
@@ -427,6 +440,7 @@ def path_walk(
         for i, certificate in enumerate(reversed(certificates), start=1):
             # ---- 6.1.3 basic certificate processing
             _unique_extensions(walk, i, certificate)
+            _key_usage_for_key(walk, i, certificate)
             _signature(walk, i, certificate, working_spki, inputs, working_parameters)
             window = validity.check_validity(certificate, at)
             if not window.ok:

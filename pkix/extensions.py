@@ -18,13 +18,16 @@ from dataclasses import dataclass
 import asn1core
 import asn1core.extensions
 
-from .errors import MalformedExtension
+from ._algorithms import key_algorithm_of
+from .errors import KeyUsageInconsistent, MalformedExtension
 
 __all__ = [
     "ANY_POLICY",
     "BasicConstraints",
     "PolicyConstraints",
     "PolicyInformation",
+    "check_certificate_key_usage",
+    "check_key_usage_consistency",
     "check_request_extensions",
     "duplicate_extension",
     "key_usage",
@@ -193,6 +196,112 @@ def parse_key_usage(ext: asn1core.Extension | None) -> frozenset[str] | None:
 def key_usage(certificate: asn1core.Certificate) -> frozenset[str] | None:
     """The certificate's keyUsage bits, or None when the extension is absent."""
     return parse_key_usage(certificate.extension(KEY_USAGE))
+
+
+# SubjectPublicKeyInfo algorithms whose documents restrict keyUsage. id-ecPublicKey is RFC 5480
+# section 2.1.1, id-ecDH and id-ecMQV section 2.1.2; the four CFRG curves are RFC 8410 section 3.
+_ID_EC_PUBLIC_KEY = "1.2.840.10045.2.1"
+_ID_EC_DH = "1.3.132.1.12"
+_ID_EC_MQV = "1.3.132.1.13"
+_ID_X25519 = "1.3.101.110"
+_ID_X448 = "1.3.101.111"
+_ID_ED25519 = "1.3.101.112"
+_ID_ED448 = "1.3.101.113"
+
+_ENCIPHERMENT = frozenset({"keyEncipherment", "dataEncipherment"})
+_ONLY = frozenset({"encipherOnly", "decipherOnly"})
+# RFC 5480 section 3 (keyTransport read as keyEncipherment, verified erratum 6670) with RFC 8813
+# section 3 for id-ecDH and id-ecMQV; RFC 9295 section 3 for id-X25519 and id-X448. Same list.
+_AGREEMENT_ONLY_FORBIDDEN = frozenset(
+    {"digitalSignature", "nonRepudiation", "keyCertSign", "cRLSign"} | _ENCIPHERMENT
+)
+# RFC 9295 section 3: never present for id-Ed25519 or id-Ed448, whatever the certificate's role.
+_EDDSA_FORBIDDEN = frozenset({"keyAgreement"} | _ENCIPHERMENT | _ONLY)
+
+
+def _refuse(present: frozenset[str], forbidden: frozenset[str], what: str, cite: str) -> None:
+    bad = sorted(present & forbidden)
+    if bad:
+        raise KeyUsageInconsistent(f"keyUsage asserts {', '.join(bad)} for {what} ({cite})")
+
+
+def _agreement_only(usage: frozenset[str], what: str, cite: str) -> None:
+    if "keyAgreement" not in usage:
+        raise KeyUsageInconsistent(f"keyUsage lacks keyAgreement for {what} ({cite})")
+    _refuse(usage, _AGREEMENT_ONLY_FORBIDDEN, what, cite)
+    if usage >= _ONLY:
+        # Both documents: "one of the following MAY" be present, encipherOnly or decipherOnly.
+        raise KeyUsageInconsistent(
+            f"keyUsage asserts both encipherOnly and decipherOnly for {what} ({cite})"
+        )
+
+
+def check_key_usage_consistency(
+    algorithm: str | None, usage: frozenset[str] | None, *, ca: bool
+) -> None:
+    """Refuse a keyUsage that the document defining the subject key's algorithm forbids.
+
+    `algorithm` is the dotted SubjectPublicKeyInfo algorithm OID, `usage` the bits from
+    `parse_key_usage`, and `ca` whether basicConstraints asserts cA. Every rule is conditional on
+    the extension being present, so `usage=None` passes, as does an algorithm no rule names. Raises
+    `KeyUsageInconsistent`.
+
+    - id-ecPublicKey: keyEncipherment and dataEncipherment MUST NOT be present (RFC 8813 section 3,
+      which updates RFC 5480 section 3). The other bits of RFC 5480 section 3 are listed as MAY
+      and are not refused here.
+    - id-ecDH, id-ecMQV: keyAgreement MUST be present; digitalSignature, nonRepudiation,
+      keyEncipherment, dataEncipherment, keyCertSign and cRLSign MUST NOT be (RFC 5480 section 3 as
+      corrected by verified erratum 6670, with RFC 8813 section 3); one of encipherOnly or
+      decipherOnly MAY be, so both together are refused.
+    - id-X25519, id-X448: the same bits, from RFC 9295 section 3 (the new RFC 8410 section 5).
+    - id-Ed25519, id-Ed448 (RFC 9295 section 3): keyEncipherment, dataEncipherment, keyAgreement,
+      encipherOnly and decipherOnly MUST NOT be present in any role. A CA certificate MUST contain
+      keyCertSign. A CRL issuer certificate (cRLSign asserted) MUST contain cRLSign, which it does.
+      An end-entity certificate that is not a CRL issuer MUST contain one of nonRepudiation,
+      digitalSignature or cRLSign, and MUST NOT contain keyCertSign.
+
+    RSA (RFC 3279 section 2.3.1, RFC 4055) is not covered.
+    """
+    if usage is None:
+        return
+    if algorithm == _ID_EC_PUBLIC_KEY:
+        _refuse(usage, _ENCIPHERMENT, "id-ecPublicKey", "RFC 8813 sec. 3")
+    elif algorithm in (_ID_EC_DH, _ID_EC_MQV):
+        what = "id-ecDH" if algorithm == _ID_EC_DH else "id-ecMQV"
+        _agreement_only(usage, what, "RFC 5480 sec. 3, erratum 6670; RFC 8813 sec. 3")
+    elif algorithm in (_ID_X25519, _ID_X448):
+        what = "id-X25519" if algorithm == _ID_X25519 else "id-X448"
+        _agreement_only(usage, what, "RFC 9295 sec. 3")
+    elif algorithm in (_ID_ED25519, _ID_ED448):
+        what = "id-Ed25519" if algorithm == _ID_ED25519 else "id-Ed448"
+        cite = "RFC 9295 sec. 3"
+        _refuse(usage, _EDDSA_FORBIDDEN, what, cite)
+        if ca:
+            if "keyCertSign" not in usage:
+                raise KeyUsageInconsistent(
+                    f"keyUsage lacks keyCertSign for a CA certificate with {what} ({cite})"
+                )
+        elif "cRLSign" not in usage:
+            if not usage & {"nonRepudiation", "digitalSignature"}:
+                raise KeyUsageInconsistent(
+                    f"keyUsage has none of nonRepudiation, digitalSignature, cRLSign for an"
+                    f" end-entity certificate with {what} ({cite})"
+                )
+            _refuse(usage, frozenset({"keyCertSign"}), f"an end-entity {what} key", cite)
+
+
+def check_certificate_key_usage(certificate: asn1core.Certificate) -> None:
+    """`check_key_usage_consistency` over a certificate's own SPKI, keyUsage and basicConstraints.
+
+    RFC 5480 section 3 with RFC 8813 section 3, RFC 9295 section 3. Raises `KeyUsageInconsistent`,
+    or `MalformedExtension` when keyUsage or basicConstraints does not decode.
+    """
+    basic = parse_basic_constraints(certificate.extension(BASIC_CONSTRAINTS))
+    check_key_usage_consistency(
+        key_algorithm_of(certificate.subject_public_key_info),
+        key_usage(certificate),
+        ca=basic is not None and basic.ca,
+    )
 
 
 @dataclass(frozen=True, slots=True)

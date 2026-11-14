@@ -19,9 +19,18 @@ jobs:
       # refuses a path outside the workspace; .deps is excluded from ruff for that reason.
       # When asn1core publishes, this step and the sibling paths in pyproject.toml come out
       # together -- one of the few places in this repository where a CI step is temporary.
+      #
+      # Each sibling checkout names an explicit commit (`ref:`), the same one in every job here and in
+      # security.yml, because an unpublished dependency has no version for pip to hold it to: an
+      # unpinned checkout makes the verdict depend on whatever the sibling's default branch says that
+      # day (row deps.sigprim_pin in ROADMAP.md). The pins move deliberately, in a commit of their
+      # own, to a commit the suite has passed against. tests/test_sigwire_surface.py is the guard
+      # for sigwire: it pins every sigwire.verify name pkix calls, by kind and by the shape of the
+      # call, so a moved pin that would break pkix fails there naming the symbol.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/asn1core
+          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
@@ -29,12 +38,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/sigwire
+          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
           path: .deps/sigwire
       - run: python -m pip install --no-deps .deps/sigwire
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/idnawire
+          ref: 1672081dc41cd377285e11f45448f59aa5796a60
           path: .deps/idnawire
       - run: python -m pip install --no-deps .deps/idnawire
       - run: python -m pip install -e ".[dev]"
@@ -63,9 +74,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # The sibling pins match the lint job's; the comment there says how they move.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/asn1core
+          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
@@ -73,12 +86,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/sigwire
+          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
           path: .deps/sigwire
       - run: python -m pip install --no-deps .deps/sigwire
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/idnawire
+          ref: 1672081dc41cd377285e11f45448f59aa5796a60
           path: .deps/idnawire
       - run: python -m pip install --no-deps .deps/idnawire
       - run: python -m pip install -e ".[dev]"

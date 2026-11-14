@@ -10,6 +10,7 @@ from __future__ import annotations
 
 __all__ = [
     "InvalidReferenceIdentifier",
+    "KeyUsageInconsistent",
     "MalformedAlgorithm",
     "MalformedCabinet",
     "MalformedCertificate",
@@ -137,4 +138,15 @@ class PkixLimitExceeded(PkixError):
     limit" what it processes, and an attacker-chosen bag of certificates needs one before it is worth
     a quadratic search. Distinct from `MalformedCertificate`: nothing here is wrong with any one
     certificate, and a caller that raises the limit gets an answer.
+    """
+
+
+class KeyUsageInconsistent(MalformedExtension):
+    """A well-formed keyUsage that the document defining the subject key's algorithm forbids.
+
+    keyEncipherment on an id-ecPublicKey key (RFC 8813 section 3), digitalSignature on an X25519
+    key or keyAgreement on an Ed25519 key (RFC 9295 section 3). Raised by
+    `pkix.extensions.check_key_usage_consistency`. A subclass of `MalformedExtension` so that a
+    caller already refusing a bad keyUsage refuses this too; its own class because the value
+    decodes and it is the combination with the key that is wrong.
     """

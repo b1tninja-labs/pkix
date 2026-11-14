@@ -23,19 +23,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/asn1core
+          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
       # cryptography arrives through this project's own dependencies, so --no-deps is enough.
+      # The three sibling checkouts are pinned to the same commits as ci.yml, so the audit covers the
+      # environment the tests passed in; see the comment there for how a pin moves.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/sigwire
+          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
           path: .deps/sigwire
       - run: python -m pip install --no-deps .deps/sigwire
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
       - uses: actions/checkout@v4
         with:
           repository: b1tninja/idnawire
+          ref: 1672081dc41cd377285e11f45448f59aa5796a60
           path: .deps/idnawire
       - run: python -m pip install --no-deps .deps/idnawire
       - run: python -m pip install -e ".[dev]" pip-audit
