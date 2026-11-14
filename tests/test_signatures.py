@@ -644,3 +644,48 @@ def test_dsa_parameters_are_inherited_along_the_path() -> None:
     assert strict.status == "invalid"
     assert strict.failure is not None
     assert "signature policy" in strict.failure.detail
+
+
+def test_a_value_defect_outside_the_algorithm_does_not_make_an_intact_signature_unverifiable() -> (
+    None
+):
+    """certledger's case: a logged certificate whose only defect is an `&` in a PrintableString
+    (outside X.680's PrintableString alphabet). Parsed with `lenient_values=True` by the caller, its
+    signature over the stored TBS octets must verify; parsed strictly it is still refused."""
+    from cryptography import x509 as cx509
+    from cryptography.hazmat.primitives.asymmetric import ec as cec
+    from cryptography.x509.oid import NameOID
+
+    key = cec.generate_private_key(cec.SECP256R1())
+    name = cx509.Name(
+        [
+            cx509.NameAttribute(
+                NameOID.ORGANIZATION_NAME, "AxB", _type=cx509.name._ASN1Type.PrintableString
+            )
+        ]
+    )
+    now = datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
+    good = (
+        cx509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(7)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    tbs = good.tbs_certificate_bytes
+    assert tbs.count(b"\x13\x03AxB") == 2  # PrintableString in subject and issuer
+    bad_tbs = tbs.replace(b"\x13\x03AxB", b"\x13\x03A&B")
+    signature = key.sign(bad_tbs, cec.ECDSA(hashes.SHA256()))
+    algorithm = tlv(0x30, bytes.fromhex("06082a8648ce3d040302"))  # ecdsa-with-SHA256, RFC 5758
+    der = tlv(0x30, bad_tbs + algorithm + tlv(0x03, b"\x00" + signature))
+    with pytest.raises(asn1core.Asn1Error):
+        asn1core.parse_certificate(der)
+    lenient = asn1core.parse_certificate(der, lenient_values=True)
+    assert lenient.defects
+    spki = good.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    assert check_signature_with_spki(lenient, spki)

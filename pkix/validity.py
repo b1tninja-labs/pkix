@@ -126,9 +126,17 @@ class SignatureResult:
 
 
 def _inner_signature_algorithm(certificate: asn1core.Certificate) -> bytes:
-    """TBSCertificate.signature, RFC 5280 section 4.1.2.3, as the TLV that arrived."""
+    """TBSCertificate.signature, RFC 5280 section 4.1.2.3, as the TLV that arrived.
+
+    Read with `lenient_values=True`: the signature covers the stored octets (section 4.1.1.3), and
+    only this one AlgorithmIdentifier is taken out of them, as raw bytes that `check_signed_data`
+    then decodes strictly. A value elsewhere in the TBS that breaks its type's alphabet (an `&` in
+    a PrintableString) is a defect the caller chose to accept when it parsed the certificate with
+    `asn1core.parse_certificate(..., lenient_values=True)`; it must not make an intact signature
+    unverifiable. Structure is still DER: an encoding fault is refused.
+    """
     try:
-        tbs, _ = asn1core.decode(certificate.tbs_certificate, der=True)
+        tbs, _ = asn1core.decode(certificate.tbs_certificate, der=True, lenient_values=True)
     except asn1core.Asn1Error as exc:  # pragma: no cover - parse_certificate already decoded it
         raise MalformedCertificate(f"tbsCertificate is not DER: {exc}") from exc
     fields = list(tbs.children)
