@@ -36,6 +36,21 @@ Decisions where the text is silent or was changed, each also in docs/rfc-map.md:
   Local parts are never normalised (RFC 9598 section 5).
 * DNS comparison is a case-insensitive exact match label by label (RFC 9549 section 2.3). A name
   that is not ASCII is not an A-label and is refused as malformed.
+* domainComponent (RFC 9549 section 2.4, replacing RFC 5280 section 7.3's first paragraph): "Each
+  domainComponent attribute represents a single label", and to represent an IDN label "the
+  implementation MUST convert all U-labels to A-labels". When a directoryName constraint is compared
+  (sec. 4.2.1.10, and the intersection of 6.1.4(g)), a DC value carrying a non-ASCII character is read
+  as a U-label and replaced by its A-label through `idnawire` (RFC 5891 section 5.5, IDNA 2008, lookup,
+  no mapping) on both the name and the constraint, before `asn1core.within` compares them; the rest of
+  the comparison (section 7.3's case-insensitive exact match) is `asn1core`'s. The document says what
+  an issuer must encode and not what a relying party does with a value that breaks it, so the decision
+  here: a non-ASCII DC that is not one valid U-label (it holds a ".", or fails IDNA 2008, an uppercase
+  letter included) has no A-label to compare and is refused with `MalformedExtension`, as an email
+  domain that is not IDNA 2008 is. An all-ASCII DC value is left exactly as `asn1core` compares it, an
+  `xn--` label and a dotted ASCII value included. Chain building (issuer to subject) compares names
+  through `asn1core.names_equal` and does not apply this conversion. A DC-derived DNS name is not
+  checked against dNSName constraints: RFC 5280 does not ask for it (erratum 3693, rejected, proposed
+  it) and RFC 9549 adds no such rule.
 """
 
 from __future__ import annotations
@@ -68,6 +83,8 @@ __all__ = [
 SUBJECT_ALT_NAME = "2.5.29.17"
 NAME_CONSTRAINTS = "2.5.29.30"
 EMAIL_ADDRESS = (1, 2, 840, 113549, 1, 9, 1)
+#: domainComponent, 0.9.2342.19200300.100.1.25 (RFC 4519 section 2.4).
+DOMAIN_COMPONENT = (0, 9, 2342, 19200300, 100, 1, 25)
 
 _KINDS = {
     0: "otherName",
@@ -407,6 +424,59 @@ def _refuse_malformed_mailbox_host(mailbox: str, host: str) -> None:
         )
 
 
+def _domain_component_form(value: str) -> str:
+    """One domainComponent value as RFC 9549 section 2.4 has it compared: a U-label becomes its A-label.
+
+    An all-ASCII value is returned unchanged. A value with a non-ASCII character must be a single valid
+    IDNA 2008 U-label ("Each domainComponent attribute represents a single label"); anything else is
+    `MalformedExtension`, because there is no A-label to compare it as.
+    """
+    if value.isascii():
+        return value
+    if "." in value:
+        raise MalformedExtension(
+            f"domainComponent {value!r} holds more than one label; each domainComponent "
+            "attribute represents a single label (RFC 9549 sec. 2.4)"
+        )
+    try:
+        return idnawire.to_a_label(value, idnawire.Mode.LOOKUP)
+    except idnawire.IdnaError as exc:
+        raise MalformedExtension(
+            f"domainComponent {value!r} is not an IDNA 2008 U-label, so it has no A-label "
+            f"to compare (RFC 9549 sec. 2.4): {exc}"
+        ) from exc
+
+
+def _directory_comparison_form(name: asn1core.Name) -> asn1core.Name:
+    """`name` with every non-ASCII domainComponent value in A-label form (RFC 9549 section 2.4).
+
+    The name itself is returned when no attribute changes, so ASCII names reach `asn1core` untouched.
+    """
+    if not any(
+        attribute.oid == DOMAIN_COMPONENT and not attribute.value.isascii()
+        for rdn in name.rdnsets
+        for attribute in rdn
+    ):
+        return name
+    rdnsets = tuple(
+        tuple(
+            asn1core.Attribute(
+                attribute.oid, _domain_component_form(attribute.value), attribute.kind
+            )
+            if attribute.oid == DOMAIN_COMPONENT
+            else attribute
+            for attribute in rdn
+        )
+        for rdn in name.rdnsets
+    )
+    return asn1core.Name(rdnsets=rdnsets, raw=b"")
+
+
+def _directory_within(name: asn1core.Name, base: asn1core.Name) -> bool:
+    """RFC 5280 section 7.1's subtree rule after the domainComponent conversion of RFC 9549 sec. 2.4."""
+    return asn1core.within(_directory_comparison_form(name), _directory_comparison_form(base))
+
+
 def _is_dotted(base: str) -> bool:
     return base.startswith(".")
 
@@ -477,7 +547,7 @@ def _subset(kind: str, inner: Subtree, outer: Subtree) -> bool:
     """Whether every name `inner` admits is admitted by `outer` (for the intersection of 6.1.4(g))."""
     a, b = inner.base.value, outer.base.value
     if kind == "directoryName":
-        return asn1core.within(a, b)  # type: ignore[arg-type]
+        return _directory_within(a, b)  # type: ignore[arg-type]
     if kind == "iPAddress":
         na, ma = _mask_ok(a)  # type: ignore[arg-type]
         nb, mb = _mask_ok(b)  # type: ignore[arg-type]
@@ -514,7 +584,7 @@ def _intersect(
 def _within(name: GeneralName, subtree: Subtree) -> bool:
     kind, value, base = name.kind, name.value, subtree.base.value
     if kind == "directoryName":
-        return asn1core.within(value, base)  # type: ignore[arg-type]
+        return _directory_within(value, base)  # type: ignore[arg-type]
     if kind == "iPAddress":
         if len(value) not in (4, 16):  # type: ignore[arg-type]
             raise MalformedExtension("an iPAddress name is 4 or 16 octets (RFC 5280 sec. 4.2.1.6)")

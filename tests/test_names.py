@@ -8,6 +8,8 @@ import asn1core
 import pytest
 from builders import certificate, dn
 from cryptography import x509
+from cryptography.x509.name import _ASN1Type
+from cryptography.x509.oid import NameOID
 
 from pkix.errors import MalformedExtension, UnsupportedConstraint
 from pkix.names import (
@@ -617,3 +619,99 @@ def test_well_formed_neighbours_of_the_refused_names_are_still_compared():
     uri = exclude("uniformResourceIdentifier", "evil.com")
     assert not holds("uniformResourceIdentifier", "http://evil.com/x", uri)
     assert holds("uniformResourceIdentifier", "http://ok.example.net/x?q=a%5Cb", uri)
+
+
+# --- domainComponent (RFC 9549 sec. 2.4) ---------------------------------------------------------
+
+
+def _dc(*labels: str) -> asn1core.Name:
+    """A Name of domainComponent attributes, most general first, as a certificate subject carries it.
+
+    An ASCII label is an IA5String, the type RFC 9549 sec. 2.4 gives the attribute; a non-ASCII one
+    has no IA5String spelling and is minted as a UTF8String, the only way such a value arrives.
+    """
+    attributes = [
+        x509.NameAttribute(
+            NameOID.DOMAIN_COMPONENT,
+            label,
+            _type=_ASN1Type.IA5String if label.isascii() else _ASN1Type.UTF8String,
+        )
+        for label in labels
+    ]
+    return certificate(x509.Name(attributes), dn("ca")).subject
+
+
+def test_domain_component_u_labels_become_a_labels():
+    """RFC 9549 sec. 2.4: "Each domainComponent attribute represents a single label", and an IDN label
+    is represented by converting "all U-labels to A-labels"; so a U-label DC and its A-label are one name
+    under a directoryName constraint, in either direction and in the excluded subtrees too."""
+    a_label = _dc("com", "xn--bcher-kva")
+    u_label = _dc("com", "bücher")
+    assert holds("directoryName", _dc("com", "bücher", "www"), permit("directoryName", a_label))
+    assert holds(
+        "directoryName", _dc("com", "xn--bcher-kva", "www"), permit("directoryName", u_label)
+    )
+    assert not holds("directoryName", _dc("com", "bücher"), exclude("directoryName", a_label))
+    other = permit("directoryName", _dc("com", "xn--bcher-kvb"))
+    assert not holds("directoryName", _dc("com", "bücher"), other)
+
+
+def test_a_u_label_domain_component_subject_is_constrained_through_its_a_label():
+    """Sec. 4.2.1.10 applies directoryName constraints to the subject; the U-label subject that an
+    A-label exclusion names is reported excluded, and one that a permitted A-label names passes."""
+    leaf = certificate(
+        x509.Name(
+            [
+                x509.NameAttribute(NameOID.DOMAIN_COMPONENT, "com"),
+                x509.NameAttribute(NameOID.DOMAIN_COMPONENT, "bücher", _type=_ASN1Type.UTF8String),
+                x509.NameAttribute(NameOID.COMMON_NAME, "leaf"),
+            ]
+        ),
+        dn("ca"),
+    )
+    a_label = _dc("com", "xn--bcher-kva")
+    excluded = check_certificate(leaf, exclude("directoryName", a_label), final=True)
+    assert [v.reason for v in excluded] == ["excluded"]
+    assert check_certificate(leaf, permit("directoryName", a_label), final=True) == ()
+
+
+def test_permitted_domain_component_subtrees_intersect_through_the_a_label():
+    """Sec. 6.1.4(g): a later permitted subtree spelled with the U-label lies inside an earlier one
+    spelled with the A-label, so the intersection keeps it."""
+    state = permit("directoryName", _dc("com", "xn--bcher-kva")).restrict(
+        permit("directoryName", _dc("com", "bücher", "shop"))
+    )
+    assert holds("directoryName", _dc("com", "xn--bcher-kva", "shop", "x"), state)
+    assert not holds("directoryName", _dc("com", "xn--bcher-kva", "other"), state)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "bücher.example",  # two labels in one attribute
+        "Bücher",  # an uppercase letter is DISALLOWED in IDNA 2008, which has no mapping
+        "例。テスト",  # U+3002 IDEOGRAPHIC FULL STOP is DISALLOWED
+    ],
+)
+def test_a_non_ascii_domain_component_that_is_not_one_u_label_is_refused(value):
+    """RFC 9549 sec. 2.4 leaves the relying party's handling open; pkix's decision is that a non-ASCII
+    DC with no A-label to compare is refused, on either side of the comparison, not compared as text."""
+    a_label = _dc("com", "xn--bcher-kva")
+    bad = _dc("com", value)
+    with pytest.raises(MalformedExtension, match="domainComponent"):
+        holds("directoryName", bad, permit("directoryName", a_label))
+    with pytest.raises(MalformedExtension, match="domainComponent"):
+        holds("directoryName", a_label, permit("directoryName", bad))
+
+
+def test_ascii_domain_components_compare_as_asn1core_compares_them():
+    """An all-ASCII DC is not touched: case-insensitive (RFC 5280 sec. 7.3, kept by RFC 9549), an
+    `xn--` label not re-validated, and a dotted ASCII value compared as text, not refused."""
+    example = permit("directoryName", _dc("com", "example"))
+    assert holds("directoryName", _dc("COM", "Example", "www"), example)
+    assert not holds("directoryName", _dc("com", "example2"), example)
+    assert not holds("directoryName", _dc("example.com"), example)
+    a_label = permit("directoryName", _dc("com", "xn--bcher-kva"))
+    assert holds("directoryName", _dc("com", "XN--BCHER-KVA"), a_label)
+    dotted = permit("directoryName", _dc("example.com"))
+    assert holds("directoryName", _dc("example.com"), dotted)
