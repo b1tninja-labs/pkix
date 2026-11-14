@@ -24,12 +24,14 @@ from .errors import MalformedAlgorithm, SignatureUnsupported, UnsignedCertificat
 __all__ = [
     "DSA",
     "ECDSA",
+    "ED448",
     "ED25519",
     "RSA_PKCS1V15",
     "RSA_PSS",
     "AlgorithmId",
     "DsaKey",
     "EcKey",
+    "Ed448Key",
     "Ed25519Key",
     "PublicKey",
     "RsaKey",
@@ -49,6 +51,7 @@ RSA_PKCS1V15 = "rsa-pkcs1v15"
 RSA_PSS = "rsa-pss"
 ECDSA = "ecdsa"
 ED25519 = "ed25519"
+ED448 = "ed448"
 DSA = "dsa"
 
 _SEQUENCE = Tag(16, True, TagClass.universal)
@@ -153,6 +156,13 @@ class Ed25519Key:
 
 
 @dataclass(frozen=True, slots=True)
+class Ed448Key:
+    """An id-Ed448 key (RFC 8410 section 3): the 57-octet public key of RFC 8032 section 5.2.5."""
+
+    public: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class DsaKey:
     """A DSA key. ``parameters`` is None when the SPKI omitted them (RFC 3279 section 2.3.2): the
     path supplies them as working_public_key_parameters (RFC 5280 section 6.1.4(e))."""
@@ -161,7 +171,7 @@ class DsaKey:
     parameters: asn1core.keys.DsaParameters | None
 
 
-type PublicKey = RsaKey | EcKey | Ed25519Key | DsaKey
+type PublicKey = RsaKey | EcKey | Ed25519Key | Ed448Key | DsaKey
 
 
 def _decode_one(raw: bytes, what: str) -> Node:
@@ -291,6 +301,12 @@ def decode_signature_algorithm(raw: bytes) -> SignatureScheme:
         if parameters is not None:
             raise MalformedAlgorithm("Ed25519 parameters MUST be absent (RFC 8410 section 6)")
         return SignatureScheme(algorithm, ED25519, None)
+    if oid == ID_ED448:
+        # RFC 8410 section 6: "When used to identify signature algorithms, the parameters MUST be
+        # absent." Verified erratum 7384 adds the missing sa-Ed448 class, "PARAMS ARE absent".
+        if parameters is not None:
+            raise MalformedAlgorithm("Ed448 parameters MUST be absent (RFC 8410 section 6)")
+        return SignatureScheme(algorithm, ED448, None)
     if oid == RSASSA_PSS:
         hash_name, mgf_hash, salt = _pss_parameters(parameters)
         return SignatureScheme(algorithm, RSA_PSS, hash_name, salt, mgf_hash)
@@ -346,8 +362,9 @@ def decode_public_key(spki: bytes) -> PublicKey:
     `asn1core.keys.parse_spki` enforces the document rules and raises `PublicKeyError` (here
     `MalformedAlgorithm`) for a key that breaks them: rsaEncryption parameters NULL (RFC 3279
     section 2.3.1), id-ecPublicKey a namedCurve and a point form other than the hybrid ones (RFC
-    5480 sections 2.1.1 and 2.2), Ed25519 parameters absent and 32 octets (RFC 8410 section 3),
-    id-dsa parameters omitted entirely or Dss-Parms and the key an INTEGER (RFC 3279 section 2.3.2).
+    5480 sections 2.1.1 and 2.2), Ed25519 and Ed448 parameters absent and 32 and 57 octets (RFC 8410
+    section 3, the lengths from RFC 8032), id-dsa parameters omitted entirely or Dss-Parms and the
+    key an INTEGER (RFC 3279 section 2.3.2).
 
     What is pkix's: which of those keys it verifies with. A compressed EC point, a curve other than
     P-256, P-384 and P-521, an id-RSASSA-PSS key (row `algorithms.rsassa_pss_key`) and every other
@@ -379,6 +396,8 @@ def decode_public_key(spki: bytes) -> PublicKey:
         )
     if isinstance(key, asn1core.keys.OkpPublicKey) and oid == ID_ED25519:
         return Ed25519Key(key.key)
+    if isinstance(key, asn1core.keys.OkpPublicKey) and oid == ID_ED448:
+        return Ed448Key(key.key)
     if isinstance(key, asn1core.keys.DsaPublicKey):
         return DsaKey(key.y, key.parameters)
     raise SignatureUnsupported(f"public key algorithm {oid} is not one pkix verifies with")

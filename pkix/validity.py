@@ -5,8 +5,8 @@ working_public_key_algorithm, the working_public_key, and the working_public_key
 Step (a)(2) is `check_validity`: "The certificate validity period includes the current time."
 Step (a)(3), revocation, is `revocation.status_of`; step (a)(4), the issuer name, is `chain`.
 
-The arithmetic of step (a)(1) is `sigwire[verify]`'s (verify-only RSA, ECDSA and Ed25519 over integers and
-bytes); this module reads the certificate with `asn1core`, decides which verification the
+The arithmetic of step (a)(1) is `sigwire[verify]`'s (verify-only RSA, ECDSA, Ed25519 and Ed448 over
+integers and bytes); this module reads the certificate with `asn1core`, decides which verification the
 signatureAlgorithm asks for, and refuses everything it cannot decide. `cryptography` is not used.
 
 This cited section 6.2 until 2026-11-07; section 6.2 is "Using the Path Validation Algorithm", and the
@@ -115,10 +115,10 @@ class SignatureResult:
 
     #: The signatureAlgorithm OID, dotted.
     algorithm: str
-    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519".
+    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519", "ed448", "dsa".
     scheme: str
     hash_name: str | None
-    #: "RSA-2048", "P-256", "Ed25519": the issuer key that verified it.
+    #: "RSA-2048", "P-256", "Ed25519", "Ed448": the issuer key that verified it.
     key: str
     #: The hash is one the policy in force reports as deprecated (only possible under a looser
     #: policy than the default).
@@ -261,6 +261,7 @@ _POLICY_NAMES = {
     alg.RSA_PSS: sigwire.verify.policy.RSA_PSS,
     alg.ECDSA: sigwire.verify.policy.ECDSA,
     alg.ED25519: sigwire.verify.policy.ED25519,
+    alg.ED448: sigwire.verify.policy.ED448,
     alg.DSA: sigwire.verify.policy.DSA,
 }
 
@@ -347,6 +348,15 @@ def _verify(
                 policy=policy,
             ),
             description,
+        )
+    if scheme.scheme == alg.ED448:
+        # RFC 8410 section 3 names EdDSA "in pure mode": Ed448 with phflag 0 and an empty context
+        # (RFC 8032 section 5.2), checked by section 5.2.7 inside `sigwire.verify.eddsa`.
+        if not isinstance(key, alg.Ed448Key):
+            raise SignatureInvalid("ed448 signature but the issuer key is not Ed448")
+        return (
+            sigwire.verify.eddsa.verify_ed448(key.public, message, signature, policy=policy),
+            "Ed448",
         )
     if not isinstance(key, alg.Ed25519Key):
         raise SignatureInvalid("ed25519 signature but the issuer key is not Ed25519")

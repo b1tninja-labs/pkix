@@ -222,15 +222,16 @@ def test_a_revoked_leaf_fails_and_an_absent_crl_fails_closed():
 def test_a_crl_pkix_cannot_verify_is_unsupported_not_good():
     """An issuing distribution point used to be the example here; it is processed now (row
     `revocation.idp`). What stays unsupported is evidence pkix cannot check: a CRL signed with an
-    algorithm it does not verify (Ed448, row `algorithms.ed448`)."""
-    from cryptography.hazmat.primitives.asymmetric import ed448
+    algorithm it does not verify. That was Ed448 until row `algorithms.ed448` landed; it is now
+    ecdsa-with-SHA3-256, which is not in pkix's signature table."""
+    from cryptography.hazmat.primitives.asymmetric import ec
 
     unverifiable = (
         x509.CertificateRevocationListBuilder()
         .issuer_name(dn("CA"))
         .last_update(datetime.datetime(2025, 1, 1))
         .next_update(datetime.datetime(2026, 1, 1))
-        .sign(ed448.Ed448PrivateKey.generate(), None)
+        .sign(ec.generate_private_key(ec.SECP256R1()), hashes.SHA3_256())
         .public_bytes(Encoding.DER)
     )
     inputs = PathInputs(revocation=CrlChecker([_crl("Root"), unverifiable]))
