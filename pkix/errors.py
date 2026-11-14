@@ -16,6 +16,7 @@ __all__ = [
     "MalformedExtension",
     "PathSearchLimit",
     "PkixError",
+    "PkixLimitExceeded",
     "SignatureInvalid",
     "SignaturePolicyRefused",
     "SignatureUnsupported",
@@ -126,4 +127,14 @@ class UnsupportedCabinet(PkixError):
     """A well-formed cabinet that `pkix.cab` does not read: one of a multi-cabinet set, LZX or
     Quantum compression, a name whose octets depend on a locale. A statement about pkix, not about
     the cabinet.
+    """
+
+
+class PkixLimitExceeded(PkixError):
+    """The input is larger than a bound pkix applies before doing the work, so it refuses.
+
+    The bound is pkix's and not the document's: RFC 5280 section 6.2 lets an implementation "further
+    limit" what it processes, and an attacker-chosen bag of certificates needs one before it is worth
+    a quadratic search. Distinct from `MalformedCertificate`: nothing here is wrong with any one
+    certificate, and a caller that raises the limit gets an answer.
     """

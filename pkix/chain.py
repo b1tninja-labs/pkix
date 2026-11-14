@@ -24,18 +24,33 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import asn1core
 import asn1core.extensions
+import sigwire.verify
 
-from .errors import PathSearchLimit
+from .errors import (
+    MalformedAlgorithm,
+    MalformedCertificate,
+    PathSearchLimit,
+    PkixLimitExceeded,
+    SignatureInvalid,
+    SignaturePolicyRefused,
+    SignatureUnsupported,
+)
+from .validity import SignatureResult, check_signature
 
 __all__ = [
     "DEFAULT_LIMITS",
     "Anchor",
+    "IssuerEdge",
+    "KeyIdEvidence",
     "Limits",
     "Path",
+    "SignatureOutcome",
     "candidates",
+    "issuer_edges",
     "iter_candidates",
     "may_issue",
 ]
@@ -298,3 +313,262 @@ def candidates(
             raise ValueError(f"max_depth must be at least 1, got {max_depth}")
         limits = replace(limits, max_depth=max_depth)
     return list(iter_candidates(leaf, intermediates, anchors, limits=limits))
+
+
+# ---------------------------------------------------------------- issuer edges over a bag
+
+# How a signature check between two name-linked certificates came out. Each value is one class of
+# `pkix.errors` (or success), kept apart for the reason that module gives: "does not verify", "pkix
+# does not do this algorithm" and "the policy declined to look" are three different facts.
+type SignatureOutcome = Literal["verified", "invalid", "unsupported", "policy_refused", "malformed"]
+
+# What the key identifiers say about an edge: the subject's authorityKeyIdentifier keyIdentifier
+# (sec. 4.2.1.1) against the issuer's subjectKeyIdentifier (sec. 4.2.1.2).
+type KeyIdEvidence = Literal["agree", "disagree", "absent", "unreadable"]
+
+_AUTHORITY_KEY_IDENTIFIER = "2.5.29.35"
+_SUBJECT_KEY_IDENTIFIER = "2.5.29.14"
+
+# Not numbers the document gives: sec. 6.2 lets an implementation "further limit" what it accepts, and a
+# bag supplied by somebody else needs a bound before a quadratic search is worth starting. Real root
+# programs and their disclosed intermediates sit well inside both (a few thousand certificates, a few
+# issuer candidates per certificate); a caller with more says so in the arguments.
+_DEFAULT_MAX_CERTIFICATES = 10_000
+_DEFAULT_MAX_SIGNATURE_CHECKS = 50_000
+
+
+@dataclass(frozen=True, slots=True)
+class IssuerEdge:
+    """`certificates[issuer]` is named as the issuer of `certificates[subject]`, with the evidence.
+
+    An edge exists because the names link (RFC 5280 sec. 6.1.3(a)(4) read with sec. 7.1); every
+    other field is evidence about it, and none of them removed an edge. "An unverifiable edge is not
+    drawn" is the caller's filter, and `verified` is that filter.
+    """
+
+    #: Position of the issuing certificate in the input.
+    issuer: int
+    #: Position of the issued certificate in the input. Equal to `issuer` for a certificate that is
+    #: its own issuer: a self-signed root links to itself and the edge says so.
+    subject: int
+    #: sec. 6.1.3(a)(1) run with the issuer's key: see `SignatureOutcome`.
+    signature: SignatureOutcome
+    #: The `SignatureResult` when the outcome is "verified", otherwise None.
+    signature_result: SignatureResult | None
+    #: The refusal's message when the outcome is not "verified", otherwise None.
+    reason: str | None
+    #: sec. 4.2.1.1 against sec. 4.2.1.2. Evidence only: see `issuer_edges`.
+    key_identifiers: KeyIdEvidence
+    #: `may_issue(certificates[issuer])`: sec. 4.2.1.9's cA, read fail-closed. Evidence only.
+    issuer_may_issue: bool
+    #: The subject certificate is self-issued in the sense of sec. 6.1: "the same DN appears in the
+    #: subject and issuer fields". True for every self-edge, and also for a rollover certificate one
+    #: key of a CA issued to another key of the same CA.
+    self_issued: bool
+
+    @property
+    def verified(self) -> bool:
+        """The issuer's key verifies the subject's signature: the edge a caller may draw."""
+        return self.signature == "verified"
+
+    @property
+    def self_edge(self) -> bool:
+        """The certificate is linked to itself, by name, as its own issuer."""
+        return self.issuer == self.subject
+
+    @property
+    def self_signed(self) -> bool:
+        """sec. 3.2: a self-issued certificate "where the digital signature may be verified by the
+        public key bound into the certificate"."""
+        return self.self_edge and self.verified
+
+
+def _bag_member(value: object, index: int) -> asn1core.Certificate:
+    if isinstance(value, asn1core.Certificate):
+        return value
+    if isinstance(value, bytes):
+        try:
+            return asn1core.parse_certificate(value)
+        except asn1core.Asn1Error as exc:
+            raise MalformedCertificate(
+                f"certificate {index} is not a DER certificate: {exc}"
+            ) from exc
+    raise TypeError(
+        f"certificate {index} must be DER bytes or an asn1core.Certificate, "
+        f"not {type(value).__name__}"
+    )
+
+
+def _subject_key_id(certificate: asn1core.Certificate) -> bytes | None:
+    extension = certificate.extension(_SUBJECT_KEY_IDENTIFIER)
+    if extension is None:
+        return None
+    return asn1core.extensions.parse_subject_key_identifier(extension.value)
+
+
+def _authority_key_id(certificate: asn1core.Certificate) -> bytes | None:
+    extension = certificate.extension(_AUTHORITY_KEY_IDENTIFIER)
+    if extension is None:
+        return None
+    return asn1core.extensions.parse_authority_key_identifier(extension.value).key_identifier
+
+
+def _key_id_evidence(subject: asn1core.Certificate, issuer: asn1core.Certificate) -> KeyIdEvidence:
+    """Compare what is there; never recompute.
+
+    RFC 4158 sec. 5.3: "Path-building implementations should use existing key identifiers and not
+    attempt to re-compute subject key identifiers."
+    """
+    try:
+        authority = _authority_key_id(subject)
+        subject_key = _subject_key_id(issuer)
+    except asn1core.Asn1Error:
+        return "unreadable"
+    if authority is None or subject_key is None:
+        return "absent"
+    return "agree" if authority == subject_key else "disagree"
+
+
+def _issuer_may_issue(certificate: asn1core.Certificate) -> bool:
+    try:
+        return may_issue(certificate)
+    except asn1core.Asn1Error:
+        # An unreadable basicConstraints shows nothing, and may_issue already reads silence as no.
+        return False
+
+
+def _check(
+    subject: asn1core.Certificate, issuer: asn1core.Certificate, policy: sigwire.verify.Policy
+) -> tuple[SignatureOutcome, SignatureResult | None, str | None]:
+    try:
+        result = check_signature(subject, issuer, policy=policy)
+    except SignatureInvalid as exc:
+        return "invalid", None, str(exc)
+    except SignatureUnsupported as exc:  # includes UnsignedCertificate, RFC 9925 sec. 4
+        return "unsupported", None, str(exc)
+    except SignaturePolicyRefused as exc:
+        return "policy_refused", None, str(exc)
+    except (MalformedAlgorithm, MalformedCertificate) as exc:
+        return "malformed", None, str(exc)
+    return "verified", result, None
+
+
+def issuer_edges(
+    certificates: Iterable[bytes | asn1core.Certificate],
+    *,
+    policy: sigwire.verify.Policy = sigwire.verify.DEFAULT,
+    max_certificates: int = _DEFAULT_MAX_CERTIFICATES,
+    max_signature_checks: int = _DEFAULT_MAX_SIGNATURE_CHECKS,
+) -> tuple[IssuerEdge, ...]:
+    """Which certificate in a bag names which as its issuer, with the evidence (RFC 5280 sec. 6.1).
+
+    This is the link step of path discovery taken over a whole bag rather than along one path: no
+    trust anchor, no target, no validation. Each `IssuerEdge` joins two positions of the input.
+
+    **Name.** An edge is drawn from `certificates[i]` to `certificates[j]` when j's issuer field
+    matches i's subject field: sec. 4.1.2.4 says the issuer field "identifies the entity that has
+    signed and issued the certificate", sec. 4.1.2.6 that a CA's subject is "a non-empty
+    distinguished name matching the contents of the issuer field ... in all certificates issued by
+    the subject CA", and sec. 6.1.3(a)(4) that "The certificate issuer name is the
+    working_issuer_name". Matching is sec. 7.1's -- the RFC 4518 preparation and caseIgnoreMatch,
+    through `asn1core.names_equal` -- and never a comparison of bytes, so a PrintableString and a
+    UTF8String spelling of one name, or two spellings that differ in case or insignificant space,
+    link. Candidates are found by hashing subjects with `asn1core.Name`'s hash, which is consistent
+    with that match, so the quadratic part is only the pairs whose names already agree. A
+    certificate with an empty issuer field gets no edge: sec. 4.1.2.4 says the field "MUST contain a
+    non-empty distinguished name (DN)", so an empty one names nobody.
+
+    **Signature.** Every name-linked pair is checked with `pkix.validity.check_signature` under
+    `policy` (sec. 6.1.3(a)(1)), and the outcome is recorded, not used to drop the pair:
+    "verified", "invalid" (`SignatureInvalid`), "unsupported" (`SignatureUnsupported`, including
+    RFC 9925's id-alg-unsigned), "policy_refused" (`SignaturePolicyRefused`) or "malformed"
+    (`MalformedAlgorithm`: an algorithm identifier or issuer key that breaks its own document). A
+    caller that draws only verifiable edges keeps `edge.verified`.
+
+    **Self.** A certificate may be its own issuer. sec. 6.1 calls a certificate self-issued "if the
+    same DN appears in the subject and issuer fields", and sec. 3.2 calls it self-signed when "the
+    digital signature may be verified by the public key bound into the certificate". Such a
+    certificate gets an edge with `issuer == subject` whatever its signature says; `self_signed` is
+    the verified case.
+
+    **Key identifiers.** sec. 4.2.1.1 asks for the keyIdentifier "to facilitate certification path
+    construction", and sec. 4.2.1.2 says "Applications are not required to verify that key
+    identifiers match when performing certification path validation". RFC 4158 sec. 5.3
+    (Informational) is plainer: key identifiers are "sorting criteria or hints" and "cannot be used
+    to eliminate certificates". So `key_identifiers` is evidence only -- "agree", "disagree",
+    "absent" (either side missing, as sec. 4.2.1.1 permits for a self-signed certificate) or
+    "unreadable" (an extension present that does not decode) -- and a disagreeing verified edge is
+    still a verified edge.
+
+    **cA.** `issuer_may_issue` is `may_issue(issuer)`, recorded and never a filter: a version 1
+    root carries no basicConstraints and still issued what it issued, and `may_issue` reads that
+    case fail-closed as False. Whether such an issuer may head a path is validation's question.
+
+    **Input.** DER bytes or `asn1core.Certificate`. Bytes that are not a certificate raise
+    `MalformedCertificate` naming the position; any other type raises `TypeError`. A certificate
+    that appears more than once (same DER) is one certificate: its edges are reported on its first
+    position and later copies get none. Edges come back sorted by (subject, issuer).
+
+    **Bounds.** More than `max_certificates` inputs, or more than `max_signature_checks`
+    name-linked pairs, raise `PkixLimitExceeded` before any signature is checked. The document
+    gives no number; sec. 6.2 lets an implementation "augment the algorithm presented in Section 6.1
+    to further limit" what it accepts, and pkix reads that, as `candidates` does for depth, as room
+    for a bound on work. The defaults are pkix's choice, not the RFC's.
+    """
+    if max_certificates < 1:
+        raise ValueError(f"max_certificates must be at least 1, got {max_certificates}")
+    if max_signature_checks < 0:
+        raise ValueError(f"max_signature_checks must not be negative, got {max_signature_checks}")
+
+    bag: list[asn1core.Certificate] = []
+    first_position: dict[bytes, int] = {}
+    distinct: list[int] = []
+    for index, item in enumerate(certificates):
+        if index >= max_certificates:
+            raise PkixLimitExceeded(
+                f"more than {max_certificates} certificates; pass max_certificates to raise the "
+                "limit (RFC 5280 sec. 6.2)"
+            )
+        certificate = _bag_member(item, index)
+        bag.append(certificate)
+        if certificate.raw not in first_position:
+            first_position[certificate.raw] = index
+            distinct.append(index)
+
+    by_subject: dict[asn1core.Name, list[int]] = {}
+    for index in distinct:
+        by_subject.setdefault(bag[index].subject, []).append(index)
+
+    pairs: list[tuple[int, int]] = []
+    for subject_index in distinct:
+        issuer_name = bag[subject_index].issuer
+        if not issuer_name.rdnsets:
+            continue
+        for issuer_index in by_subject.get(issuer_name, ()):
+            # The hash bucket is a shortcut; the sec. 7.1 match is what decides.
+            if asn1core.names_equal(bag[issuer_index].subject, issuer_name):
+                pairs.append((subject_index, issuer_index))
+    if len(pairs) > max_signature_checks:
+        raise PkixLimitExceeded(
+            f"{len(pairs)} name-linked pairs to check, over the limit of {max_signature_checks}; "
+            "pass max_signature_checks to raise it (RFC 5280 sec. 6.2)"
+        )
+
+    edges: list[IssuerEdge] = []
+    for subject_index, issuer_index in sorted(pairs):
+        subject = bag[subject_index]
+        issuer = bag[issuer_index]
+        outcome, result, reason = _check(subject, issuer, policy)
+        edges.append(
+            IssuerEdge(
+                issuer=issuer_index,
+                subject=subject_index,
+                signature=outcome,
+                signature_result=result,
+                reason=reason,
+                key_identifiers=_key_id_evidence(subject, issuer),
+                issuer_may_issue=_issuer_may_issue(issuer),
+                self_issued=asn1core.names_equal(subject.subject, subject.issuer),
+            )
+        )
+    return tuple(edges)
