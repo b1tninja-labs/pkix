@@ -444,23 +444,60 @@ def test_an_ed448_certificate_with_parameters_is_malformed(
 # ---------------------------------------------------------------- RFC 5480 section 2.2
 
 
-def test_a_compressed_p256_key_is_unsupported_not_a_verdict() -> None:
-    """RFC 5480 section 2.2: implementations "MAY support the compressed form". pkix does not yet,
-    because neither `asn1core.keys` nor `sigwire.verify.ecdsa` decompresses a point and pkix keeps
-    no curve arithmetic. A genuine signature under the compressed spelling of the issuer's key is
-    `SignatureUnsupported`, never `SignatureInvalid`, and the uncompressed spelling verifies."""
-    key = ec.generate_private_key(ec.SECP256R1())
+@pytest.mark.parametrize(
+    ("curve", "curve_oid"),
+    [
+        (ec.SECP256R1(), "06082a8648ce3d030107"),
+        (ec.SECP384R1(), "06052b81040022"),
+        (ec.SECP521R1(), "06052b81040023"),
+    ],
+)
+def test_a_compressed_ec_key_verifies_like_its_uncompressed_spelling(curve, curve_oid) -> None:
+    """RFC 5480 section 2.2: implementations "MAY support the compressed form". pkix does since
+    2026-11-14, through `sigwire.verify.ecdsa.decompress` (sigwire 78c3c10): a genuine signature
+    checked under the compressed spelling of the issuer's key verifies, as under the uncompressed."""
+    key = ec.generate_private_key(curve)
     certificate = mint(key, key, hash_algorithm=hashes.SHA256())
     compressed = key.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint
     )
-    assert len(compressed) == 33
     assert compressed[0] in (2, 3)
-    algorithm = tlv(0x30, bytes.fromhex("06072a8648ce3d020106082a8648ce3d030107"))
+    algorithm = tlv(0x30, bytes.fromhex("06072a8648ce3d0201" + curve_oid))
     compressed_spki = tlv(0x30, algorithm + tlv(0x03, b"\x00" + compressed))
     assert check_signature_with_spki(
         certificate.der, certificate.certificate.subject_public_key_info
     )
-    with pytest.raises(errors.SignatureUnsupported, match="compressed") as excinfo:
-        check_signature_with_spki(certificate.der, compressed_spki)
-    assert not isinstance(excinfo.value, errors.SignatureInvalid)
+    assert check_signature_with_spki(certificate.der, compressed_spki)
+
+
+def test_a_compressed_point_off_the_curve_is_malformed_not_a_verdict() -> None:
+    """An x with no square root, or not below p, names no point (SEC 1 section 2.3.4 step 2, as
+    sigwire reads it): `MalformedAlgorithm`, never `SignatureInvalid`. The wrong parity of a real
+    point is a different, valid key, so it is an invalid signature."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    certificate = mint(key, key, hash_algorithm=hashes.SHA256())
+    algorithm = tlv(0x30, bytes.fromhex("06072a8648ce3d020106082a8648ce3d030107"))
+
+    def spki(point: bytes) -> bytes:
+        return tlv(0x30, algorithm + tlv(0x03, b"\x00" + point))
+
+    with pytest.raises(errors.MalformedAlgorithm):
+        check_signature_with_spki(certificate.der, spki(b"\x02" + b"\xff" * 32))  # x >= p
+    no_root = next(x for x in range(1, 100) if _no_point_on_p256(x))
+    with pytest.raises(errors.MalformedAlgorithm):
+        check_signature_with_spki(certificate.der, spki(b"\x02" + no_root.to_bytes(32, "big")))
+    compressed = key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint
+    )
+    flipped = bytes([compressed[0] ^ 1]) + compressed[1:]
+    with pytest.raises(errors.SignatureInvalid):
+        check_signature_with_spki(certificate.der, spki(flipped))
+
+
+def _no_point_on_p256(x: int) -> bool:
+    """True when x^3 - 3x + b is a non-residue mod p (Euler's criterion), so no y exists. The curve
+    constants are P-256's, read from SP 800-186 section 3.2.1.3 (lines 764-798) on 2026-11-14."""
+    p = 2**256 - 2**224 + 2**192 + 2**96 - 1
+    b = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+    w = (x**3 - 3 * x + b) % p
+    return w != 0 and pow(w, (p - 1) // 2, p) == p - 1

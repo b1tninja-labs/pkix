@@ -56,6 +56,12 @@ CALLS: dict[str, tuple[int, tuple[str, ...], str]] = {
         "pkix/validity.py _verify (public, message, signature)",
     ),
     "eddsa.verify_ed448": (3, ("policy",), "pkix/validity.py _verify (public, message, signature)"),
+    "mldsa.verify_mldsa44": (
+        3,
+        ("policy",),
+        "pkix/validity.py _verify (public, message, signature)",
+    ),
+    "ecdsa.decompress": (2, (), "pkix/_algorithms.py decode_public_key (curve, point)"),
     "hashes.lookup": (1, (), "pkix/validity.py _verify (hash_name), then .digest(message)"),
     # The tests build a narrowed policy positionally: Policy(name, rules, source).
     "Policy": (3, (), "tests/test_algorithms_ed448_compressed.py"),
@@ -65,12 +71,12 @@ EXCEPTIONS = ("PolicyRefusal", "Unsupported", "MalformedInput")
 POLICIES = ("DEFAULT", "LEGACY")
 # `pkix/validity.py` looks rules up by these names to report a deprecated hash; a renamed key would
 # not raise, it would quietly stop flagging deprecation, so each must still name a rule.
-RULE_NAMES = ("RSA_PKCS1V15", "RSA_PSS", "ECDSA", "ED25519", "ED448", "DSA")
+RULE_NAMES = ("RSA_PKCS1V15", "RSA_PSS", "ECDSA", "ED25519", "ED448", "ML_DSA_44", "DSA")
 
 # Every name under `sigwire.verify` that the table above vouches for, plus the submodules on the way.
 PINNED: frozenset[str] = frozenset(
     {*CALLS, *EXCEPTIONS, *POLICIES, *(f"policy.{n}" for n in RULE_NAMES)}
-    | {"rsa", "ecdsa", "dsa", "eddsa", "hashes", "policy"}
+    | {"rsa", "ecdsa", "dsa", "eddsa", "mldsa", "hashes", "policy"}
 )
 
 
@@ -117,6 +123,7 @@ def test_each_called_symbol_accepts_the_call_pkix_makes(name: str) -> None:
         "dsa.verify",
         "eddsa.verify_ed25519",
         "eddsa.verify_ed448",
+        "mldsa.verify_mldsa44",
     ],
 )
 def test_each_verifier_still_answers_a_bool(name: str) -> None:

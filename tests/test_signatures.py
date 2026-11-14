@@ -402,8 +402,10 @@ def _ec_spki(point: bytes, curve_oid: str = "06082a8648ce3d030107") -> bytes:
 def test_ec_point_forms_follow_rfc_5480_section_2_2() -> None:
     x = bytes(range(1, 33))
     assert isinstance(alg.decode_public_key(_ec_spki(b"\x04" + x + x)), alg.EcKey)
-    with pytest.raises(errors.SignatureUnsupported, match="compressed"):
-        alg.decode_public_key(_ec_spki(b"\x02" + x))
+    # Compressed points are decompressed by sigwire since 2026-11-14 (row algorithms.ec_compressed);
+    # an x that is not below p names no point.
+    with pytest.raises(errors.MalformedAlgorithm, match="compressed"):
+        alg.decode_public_key(_ec_spki(b"\x02" + b"\xff" * 32))
     with pytest.raises(errors.MalformedAlgorithm, match="first octet"):
         alg.decode_public_key(_ec_spki(b"\x06" + x + x))  # hybrid form MUST NOT be used
     with pytest.raises(errors.MalformedAlgorithm, match="octets"):

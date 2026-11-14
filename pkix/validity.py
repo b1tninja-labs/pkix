@@ -5,8 +5,8 @@ working_public_key_algorithm, the working_public_key, and the working_public_key
 Step (a)(2) is `check_validity`: "The certificate validity period includes the current time."
 Step (a)(3), revocation, is `revocation.status_of`; step (a)(4), the issuer name, is `chain`.
 
-The arithmetic of step (a)(1) is `sigwire[verify]`'s (verify-only RSA, ECDSA, Ed25519 and Ed448 over
-integers and bytes); this module reads the certificate with `asn1core`, decides which verification the
+The arithmetic of step (a)(1) is `sigwire[verify]`'s (verify-only RSA, ECDSA, Ed25519, Ed448 and
+ML-DSA-44 over integers and bytes); this module reads the certificate with `asn1core`, decides which verification the
 signatureAlgorithm asks for, and refuses everything it cannot decide. `cryptography` is not used.
 
 This cited section 6.2 until 2026-11-07; section 6.2 is "Using the Path Validation Algorithm", and the
@@ -115,10 +115,10 @@ class SignatureResult:
 
     #: The signatureAlgorithm OID, dotted.
     algorithm: str
-    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519", "ed448", "dsa".
+    #: One of "rsa-pkcs1v15", "rsa-pss", "ecdsa", "ed25519", "ed448", "dsa", "ml-dsa-44".
     scheme: str
     hash_name: str | None
-    #: "RSA-2048", "P-256", "Ed25519", "Ed448": the issuer key that verified it.
+    #: "RSA-2048", "P-256", "Ed25519", "Ed448", "ML-DSA-44": the issuer key that verified it.
     key: str
     #: The hash is one the policy in force reports as deprecated (only possible under a looser
     #: policy than the default).
@@ -263,7 +263,41 @@ _POLICY_NAMES = {
     alg.ED25519: sigwire.verify.policy.ED25519,
     alg.ED448: sigwire.verify.policy.ED448,
     alg.DSA: sigwire.verify.policy.DSA,
+    alg.ML_DSA_44: sigwire.verify.policy.ML_DSA_44,
 }
+
+
+def _check_pss_restriction(scheme: alg.SignatureScheme, restriction: alg.PssParameters) -> None:
+    """RFC 4055 section 3.3, case 3: an id-RSASSA-PSS key that carries RSASSA-PSS-params.
+
+    The fetched text: "all parameters in the signature structure algorithm identifier MUST match
+    the parameters in the key structure algorithm identifier except the saltLength field. The
+    saltLength field in the signature parameters MUST be greater or equal to that in the key
+    parameters field." Section 1.2 says the same of the hash, mask generation function and trailer
+    field. "Match" is compared on the values read with their defaults, because section 3.1 makes
+    an absent field and the explicit default the same value for a validator; trailerField is 1 on
+    both sides or the parameters were already refused. Cases 1 and 2 (an rsaEncryption key, or
+    id-RSASSA-PSS with parameters absent) need no validation and never reach here.
+
+    A mismatch raises `SignatureInvalid`, not `MalformedAlgorithm`: each AlgorithmIdentifier is
+    well formed on its own terms (that is what `MalformedAlgorithm` is for), and what fails is that
+    this key may not verify this signature, the same verdict as a key of another family.
+    """
+    if scheme.hash_name != restriction.hash_name:
+        raise SignatureInvalid(
+            f"RSASSA-PSS hash {scheme.hash_name} differs from the key's {restriction.hash_name} "
+            "(RFC 4055 section 3.3)"
+        )
+    if scheme.mgf_hash != restriction.mgf_hash:
+        raise SignatureInvalid(
+            f"RSASSA-PSS MGF1 hash {scheme.mgf_hash} differs from the key's "
+            f"{restriction.mgf_hash} (RFC 4055 section 3.3)"
+        )
+    if scheme.salt_length is None or scheme.salt_length < restriction.salt_length:
+        raise SignatureInvalid(
+            f"RSASSA-PSS saltLength {scheme.salt_length} is below the key's "
+            f"{restriction.salt_length} (RFC 4055 section 3.3)"
+        )
 
 
 def _verify(
@@ -275,7 +309,14 @@ def _verify(
 ) -> tuple[bool, str]:
     """Run the verification `scheme` names against `key`; a key of another family cannot verify."""
     if scheme.scheme in (alg.RSA_PKCS1V15, alg.RSA_PSS):
-        if not isinstance(key, alg.RsaKey):
+        if isinstance(key, alg.RsaPssKey) and scheme.scheme == alg.RSA_PKCS1V15:
+            # RFC 4055 section 1.2: for an id-RSASSA-PSS key "the certificate user MUST only use the
+            # certified RSA public key for RSASSA-PSS operations".
+            raise SignatureInvalid(
+                "rsa-pkcs1v15 signature but the issuer key is id-RSASSA-PSS, which RFC 4055 "
+                "section 1.2 restricts to RSASSA-PSS"
+            )
+        if not isinstance(key, (alg.RsaKey, alg.RsaPssKey)):
             raise SignatureInvalid(f"{scheme.scheme} signature but the issuer key is not RSA")
         if scheme.hash_name is None:
             raise MalformedAlgorithm(f"{scheme.scheme} signature algorithm names no hash")
@@ -289,6 +330,8 @@ def _verify(
             )
         if scheme.salt_length is None:
             raise MalformedAlgorithm("RSASSA-PSS signature algorithm names no salt length")
+        if isinstance(key, alg.RsaPssKey) and key.restriction is not None:
+            _check_pss_restriction(scheme, key.restriction)
         return (
             sigwire.verify.rsa.verify_pss(
                 key.n,
@@ -357,6 +400,18 @@ def _verify(
         return (
             sigwire.verify.eddsa.verify_ed448(key.public, message, signature, policy=policy),
             "Ed448",
+        )
+    if scheme.scheme == alg.ML_DSA_44:
+        # RFC 9881 section 3: the signature is computed over the DER TBSCertificate/TBSCertList
+        # and "The optional context string (ctx) ... is left to its default value: the empty
+        # string", i.e. pure ML-DSA (FIPS 204 Algorithm 3), sigwire's default context. A signature
+        # that is not 2420 octets (FIPS 204 Table 2) is False inside sigwire, and a backend
+        # without ML-DSA is sigwire's `Unsupported`, which is `SignatureUnsupported` here.
+        if not isinstance(key, alg.MlDsaKey) or key.parameter_set != "ML-DSA-44":
+            raise SignatureInvalid("ml-dsa-44 signature but the issuer key is not ML-DSA-44")
+        return (
+            sigwire.verify.mldsa.verify_mldsa44(key.public, message, signature, policy=policy),
+            key.parameter_set,
         )
     if not isinstance(key, alg.Ed25519Key):
         raise SignatureInvalid("ed25519 signature but the issuer key is not Ed25519")

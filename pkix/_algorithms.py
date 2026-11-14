@@ -9,6 +9,20 @@ Row `algorithms.rehome` (done 2026-11-13): the SubjectPublicKeyInfo is read by
 `asn1core.keys.parse_spki`, which enforces RFC 3279 sections 2.3.1 and 2.3.2, RFC 5480 sections
 2.1.1 and 2.2 and RFC 8410 section 3; `decode_public_key` keeps only what is pkix's: which keys it
 verifies with, and the errors it raises. The signature algorithm tables stay here.
+
+Row `algorithms.rsassa_pss_key` (2026-11-14): an ``id-RSASSA-PSS`` subject public key. Read through
+the rfc_ tools: RFC 4055 sections 1.2, 3, 3.1 and 3.3 (verified errata 1468 on section 3 and 1676 on
+section 3.1, both editorial and neither changing a rule used here), RFC 5756 section 2 (its one
+erratum, 2021, is held and editorial) and RFC 8017 section A.2.3 with verified erratum 5111 (the OID
+names the RSASSA-PSS *signature* scheme; editorial for a verifier). `asn1core.keys.parse_spki` reads
+the RSAPublicKey and hands the parameters back undecoded; reading them is pkix's (`RsaPssKey`).
+
+Row `algorithms.ml_dsa` (2026-11-14): RFC 9881 sections 2, 3 and 4 and Appendix C.3 (verified errata
+8699, Appendix A's ML-DSA-87 key size is 2592 as section 4 says, and 8700, editorial), with the
+signature sizes of FIPS 204 section 4, Table 2. `asn1core.keys` returns an ML-DSA key as `UnknownKey`
+with the BIT STRING content untouched, which is exactly the raw encoding RFC 9881 section 4 puts there
+("no ASN.1 wrapping"), so pkix checks the parameters and the length and keeps the octets, as it does
+for Ed25519 and Ed448.
 """
 
 from __future__ import annotations
@@ -17,6 +31,7 @@ from dataclasses import dataclass
 
 import asn1core
 import asn1core.keys
+import sigwire.verify
 from asn1core import Node, Tag, TagClass
 
 from .errors import MalformedAlgorithm, SignatureUnsupported, UnsignedCertificate
@@ -26,6 +41,7 @@ __all__ = [
     "ECDSA",
     "ED448",
     "ED25519",
+    "ML_DSA_44",
     "RSA_PKCS1V15",
     "RSA_PSS",
     "AlgorithmId",
@@ -33,8 +49,11 @@ __all__ = [
     "EcKey",
     "Ed448Key",
     "Ed25519Key",
+    "MlDsaKey",
+    "PssParameters",
     "PublicKey",
     "RsaKey",
+    "RsaPssKey",
     "SignatureScheme",
     "decode_algorithm",
     "decode_dss_signature",
@@ -53,6 +72,7 @@ ECDSA = "ecdsa"
 ED25519 = "ed25519"
 ED448 = "ed448"
 DSA = "dsa"
+ML_DSA_44 = "ml-dsa-44"
 
 _SEQUENCE = Tag(16, True, TagClass.universal)
 _INTEGER = Tag(2, False, TagClass.universal)
@@ -71,6 +91,16 @@ ID_EC_PUBLIC_KEY = "1.2.840.10045.2.1"
 ID_ED25519 = "1.3.101.112"
 ID_ED448 = "1.3.101.113"
 ID_ALG_UNSIGNED = "1.3.6.1.5.5.7.6.36"
+
+# RFC 9881 section 2: id-ml-dsa-44, -65 and -87 are sigAlgs(3) 17, 18 and 19 under
+# 2.16.840.1.101.3.4. The same OID names the signature algorithm (section 3) and the key (section 4).
+ID_ML_DSA_44 = "2.16.840.1.101.3.4.3.17"
+ID_ML_DSA_65 = "2.16.840.1.101.3.4.3.18"
+ID_ML_DSA_87 = "2.16.840.1.101.3.4.3.19"
+_ML_DSA_NAMES = {ID_ML_DSA_44: "ML-DSA-44", ID_ML_DSA_65: "ML-DSA-65", ID_ML_DSA_87: "ML-DSA-87"}
+# RFC 9881 section 4: ML-DSA-44-PublicKey SIZE (1312), -65 SIZE (1952), -87 SIZE (2592) (erratum
+# 8699 corrects Appendix A's 2602 to the 2592 of section 4); FIPS 204 Table 2 agrees.
+_ML_DSA_KEY_SIZES = {ID_ML_DSA_44: 1312, ID_ML_DSA_65: 1952, ID_ML_DSA_87: 2592}
 
 _HASH_OIDS = {
     "1.3.14.3.2.26": "sha1",
@@ -144,6 +174,37 @@ class RsaKey:
 
 
 @dataclass(frozen=True, slots=True)
+class PssParameters:
+    """RSASSA-PSS-params (RFC 4055 section 3.1) read with their defaults; trailerField is always 1."""
+
+    hash_name: str
+    mgf_hash: str
+    salt_length: int
+
+
+@dataclass(frozen=True, slots=True)
+class RsaPssKey:
+    """An RSA key under ``id-RSASSA-PSS`` (RFC 4055 section 1.2): usable for RSASSA-PSS only.
+
+    ``restriction`` is the RSASSA-PSS-params of the subjectPublicKeyInfo, or None when they are
+    absent, which RFC 4055 section 3.3 case 2 says needs no parameter validation.
+    """
+
+    n: int
+    e: int
+    restriction: PssParameters | None
+
+
+@dataclass(frozen=True, slots=True)
+class MlDsaKey:
+    """An ML-DSA key (RFC 9881 section 4): ``parameter_set`` is "ML-DSA-44" and ``public`` the raw
+    pkEncode output of FIPS 204 Algorithm 22, the BIT STRING content with no ASN.1 wrapping."""
+
+    parameter_set: str
+    public: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class EcKey:
     curve: str
     x: int
@@ -171,7 +232,7 @@ class DsaKey:
     parameters: asn1core.keys.DsaParameters | None
 
 
-type PublicKey = RsaKey | EcKey | Ed25519Key | Ed448Key | DsaKey
+type PublicKey = RsaKey | RsaPssKey | EcKey | Ed25519Key | Ed448Key | DsaKey | MlDsaKey
 
 
 def _decode_one(raw: bytes, what: str) -> Node:
@@ -227,7 +288,9 @@ def _pss_parameters(parameters: Node | None) -> tuple[str, str, int]:
 
     The module is EXPLICIT TAGS (RFC 4055 section 6), so each [n] wraps its field. Absent fields
     stand for their defaults, and the explicit spelling of a default is accepted too: section 3.1
-    says validators MUST accept both for hashAlgorithm, maskGenAlgorithm and trailerField.
+    says validators MUST accept both for hashAlgorithm, maskGenAlgorithm and trailerField. The same
+    reading serves a subjectPublicKeyInfo, where section 3.1 says parameters that are present "MUST
+    employ the RSASSA-PSS-params syntax".
     """
     if parameters is None:
         raise MalformedAlgorithm("RSASSA-PSS parameters are required in a signature algorithm")
@@ -316,6 +379,19 @@ def decode_signature_algorithm(raw: bytes) -> SignatureScheme:
                 f"{oid}: DSA signature parameters SHALL be omitted (RFC 3279 s. 2.2.2, RFC 5758 s. 3.1)"
             )
         return SignatureScheme(algorithm, DSA, _DSA_SIGNATURES[oid])
+    if oid in _ML_DSA_NAMES:
+        # RFC 9881 section 3: "The parameters of these signature algorithms MUST be absent ... the
+        # AlgorithmIdentifier SHALL be a SEQUENCE of one component".
+        if parameters is not None:
+            raise MalformedAlgorithm(
+                f"{_ML_DSA_NAMES[oid]} parameters MUST be absent (RFC 9881 sections 2 and 3)"
+            )
+        if oid != ID_ML_DSA_44:
+            # sigwire[verify] offers pure ML-DSA-44 only (sigwire.verify.mldsa).
+            raise SignatureUnsupported(
+                f"{_ML_DSA_NAMES[oid]} is not verified: sigwire[verify] offers ML-DSA-44 only"
+            )
+        return SignatureScheme(algorithm, ML_DSA_44, None)
     raise SignatureUnsupported(f"signature algorithm {oid} is not one pkix verifies")
 
 
@@ -366,10 +442,20 @@ def decode_public_key(spki: bytes) -> PublicKey:
     section 3, the lengths from RFC 8032), id-dsa parameters omitted entirely or Dss-Parms and the
     key an INTEGER (RFC 3279 section 2.3.2).
 
-    What is pkix's: which of those keys it verifies with. A compressed EC point, a curve other than
-    P-256, P-384 and P-521, an id-RSASSA-PSS key (row `algorithms.rsassa_pss_key`) and every other
-    algorithm are `SignatureUnsupported`. A DSA key without parameters is returned with
-    ``parameters`` None; the caller supplies the inherited ones (RFC 5280 section 6.1.4(e)).
+    What is pkix's: which of those keys it verifies with. A compressed EC point is decompressed by
+    `sigwire.verify.ecdsa.decompress` (RFC 5480 section 2.2 makes it a MAY). A curve other than
+    P-256, P-384 and P-521, ML-DSA-65 and ML-DSA-87 and every other algorithm are
+    `SignatureUnsupported`. A DSA key without parameters is returned with ``parameters`` None; the
+    caller supplies the inherited ones (RFC 5280 section 6.1.4(e)).
+
+    An ``id-RSASSA-PSS`` key is `RsaPssKey`. RFC 4055 section 3.1: its parameters "may be either
+    absent or present when used as subject public key information" and, when present, "MUST employ
+    the RSASSA-PSS-params syntax"; anything else (a NULL included, which `asn1core` lets through)
+    is `MalformedAlgorithm`, and so is a trailerField other than 1.
+
+    An ML-DSA key (RFC 9881 section 4) is `MlDsaKey`: parameters absent (section 2, "MUST be
+    absent"), the BIT STRING whole octets, and the length of section 4's ML-DSA-*-PublicKey type;
+    a violation of any of those is `MalformedAlgorithm`.
     """
     try:
         info = asn1core.keys.parse_spki(spki, der=True)
@@ -378,6 +464,12 @@ def decode_public_key(spki: bytes) -> PublicKey:
     oid, key = info.algorithm.dotted, info.key
 
     if isinstance(key, asn1core.keys.RsaPublicKey):
+        if oid == RSASSA_PSS:
+            parameters = info.algorithm.parameters
+            restriction = (
+                None if parameters is None else PssParameters(*_pss_parameters(parameters))
+            )
+            return RsaPssKey(key.modulus, key.public_exponent, restriction)
         if oid != RSA_ENCRYPTION:
             raise SignatureUnsupported(f"public key algorithm {oid} is not one pkix verifies with")
         return RsaKey(key.modulus, key.public_exponent)
@@ -387,7 +479,16 @@ def decode_public_key(spki: bytes) -> PublicKey:
         if curve is None:
             raise SignatureUnsupported(f"elliptic curve {curve_oid} is not P-256, P-384 or P-521")
         if key.compressed:
-            raise SignatureUnsupported("compressed EC public keys are not decompressed yet")
+            # RFC 5480 section 2.2: the compressed form MAY be supported. The square root is
+            # sigwire's (SEC 1 sections 2.3.3 and 2.3.4, SP 800-186 appendix D.2.1); pkix keeps no
+            # curve arithmetic. An x with no point on the curve is malformed, never a verdict.
+            try:
+                x, y = sigwire.verify.ecdsa.decompress(curve, bytes(key.point))
+            except sigwire.verify.MalformedInput as exc:
+                raise MalformedAlgorithm(f"compressed EC point on {curve}: {exc}") from exc
+            except sigwire.verify.Unsupported as exc:
+                raise SignatureUnsupported(f"compressed EC point on {curve}: {exc}") from exc
+            return EcKey(curve, x, y)
         width = _CURVE_BYTES[curve]
         return EcKey(
             curve,
@@ -400,7 +501,26 @@ def decode_public_key(spki: bytes) -> PublicKey:
         return Ed448Key(key.key)
     if isinstance(key, asn1core.keys.DsaPublicKey):
         return DsaKey(key.y, key.parameters)
+    if isinstance(key, asn1core.keys.UnknownKey) and oid in _ML_DSA_NAMES:
+        return _ml_dsa_key(oid, info.algorithm.parameters, key)
     raise SignatureUnsupported(f"public key algorithm {oid} is not one pkix verifies with")
+
+
+def _ml_dsa_key(oid: str, parameters: Node | None, key: asn1core.keys.UnknownKey) -> MlDsaKey:
+    """RFC 9881 sections 2 and 4 for an ML-DSA subjectPublicKeyInfo."""
+    name = _ML_DSA_NAMES[oid]
+    if parameters is not None:
+        raise MalformedAlgorithm(f"{name} key parameters MUST be absent (RFC 9881 section 2)")
+    if key.unused_bits:
+        raise MalformedAlgorithm(f"{name} subjectPublicKey must be whole octets")
+    expected = _ML_DSA_KEY_SIZES[oid]
+    if len(key.key_bits) != expected:
+        raise MalformedAlgorithm(
+            f"{name} public key is {len(key.key_bits)} octets, RFC 9881 section 4 says {expected}"
+        )
+    if oid != ID_ML_DSA_44:
+        raise SignatureUnsupported(f"{name} is not verified: sigwire[verify] offers ML-DSA-44 only")
+    return MlDsaKey(name, key.key_bits)
 
 
 def dsa_parameters_of(spki: bytes) -> asn1core.keys.DsaParameters | None:
