@@ -23,6 +23,16 @@ something from Tier 1 before it can produce behaviour.
   code.** It has source files and a test suite of its own, and its own README states its release
   status. That it exists does not say it provides what a row here needs: which capability a row
   consumes is decided row by row.
+- **idnawire** - RFC 9598 section 5 requires email domains to be put in A-label form before they
+  are compared, and IDNA 2008 conversion has one home in the portfolio, idnawire. **Status:
+  exists as code.** It has source files and a test suite of its own, and its own README states
+  its release status. That it exists does not say it provides what a row here needs: which
+  capability a row consumes is decided row by row.
+- **sigwire** - a certificate's signature is verified through sigwire[verify], the one strict
+  seam over cryptography, and pkix keeps no verifier of its own. **Status: exists as code.** It
+  has source files and a test suite of its own, and its own README states its release status.
+  That it exists does not say it provides what a row here needs: which capability a row consumes
+  is decided row by row.
 
 **Gated by coverage, not by absence.** asn1core now has code and a test suite, so pkix is no
 longer waiting for the project to exist. It is still waiting for the structures it needs: a
@@ -35,7 +45,7 @@ is promised before asn1core has one of its own.
 - At most two projects in the portfolio carry real effort at once. A third is not started, and
   no obligation is taken here, while those two are open.
 - No new shell is created while any Tier 1 project still has an unimplemented obligation. The
-  READMEs of the 27 generated shells are already the maintenance liability, and the failure mode
+  READMEs of the 0 generated shells are already the maintenance liability, and the failure mode
   of this portfolio is prose outrunning code rather than under-building.
 - A project freezes to Tier 4 when its first release finds no external user, and a shell is
   retired publicly when a competitor ships what it promised rather than left to rot - the

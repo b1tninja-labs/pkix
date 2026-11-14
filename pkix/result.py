@@ -30,7 +30,7 @@ import sigwire.verify
 
 from . import _algorithms as alg
 from . import validity
-from .anchors import TrustAnchor, anchor_name_constraints
+from .anchors import TrustAnchor, anchor_controls, anchor_name_constraints
 from .chain import DEFAULT_LIMITS, Limits, iter_candidates
 from .errors import (
     MalformedAlgorithm,
@@ -369,6 +369,10 @@ def path_walk(
     working_parameters = alg.dsa_parameters_of(working_spki)
     constraints = inputs.initial_name_constraints
     max_path_length = n  # (k)
+    policy_set = inputs.user_initial_policy_set
+    any_policy_inhibit = inputs.initial_any_policy_inhibit
+    explicit_policy = inputs.initial_explicit_policy
+    mapping_inhibit = inputs.initial_policy_mapping_inhibit
     # With no checker, every result says so, including the ones that stop before step (a)(3).
     revocation_checked = inputs.revocation is not None
     outcome: PolicyOutcome | None = None
@@ -387,6 +391,38 @@ def path_walk(
                 + (", ".join(sorted(anchored.permitted)) or "-")
                 + "; excluded: "
                 + (", ".join(sorted(anchored.excluded)) or "-"),
+            )
+        step_5937 = "6.1.1 trust anchor controls (RFC 5937 sec. 3.2)"
+        controls = anchor_controls(anchor) if inputs.enforce_trust_anchor_constraints else None
+        if inputs.enforce_trust_anchor_constraints and not anchor.issuer.rdnsets:
+            raise walk.fail(
+                0, step_5937, "no subject distinguished name is associated with the anchor"
+            )
+        if controls is not None:
+            for critical in controls.critical_extensions:
+                if critical not in PROCESSED_EXTENSIONS:
+                    raise walk.fail(
+                        0,
+                        step_5937,
+                        f"the anchor certificate carries critical extension {critical}, which is "
+                        "not recognised (RFC 5937 sec. 2)",
+                    )
+            if controls.policies is not None:
+                policy_set = (
+                    controls.policies if policy_set is None else policy_set & controls.policies
+                )
+            any_policy_inhibit |= controls.inhibit_any_policy
+            explicit_policy |= controls.require_explicit_policy
+            mapping_inhibit |= controls.inhibit_policy_mapping
+            if controls.path_length is not None:
+                max_path_length = controls.path_length
+            walk.ok(
+                0,
+                step_5937,
+                f"policies {'any' if controls.policies is None else sorted(controls.policies)}; "
+                f"inhibit any {controls.inhibit_any_policy}; explicit "
+                f"{controls.require_explicit_policy}; no mapping {controls.inhibit_policy_mapping}; "
+                f"path length {controls.path_length}",
             )
         for i, certificate in enumerate(reversed(certificates), start=1):
             # ---- 6.1.3 basic certificate processing
@@ -445,13 +481,12 @@ def path_walk(
         _critical(walk, n, certificates[0], "6.1.5(f) critical extensions")
         # Policy processing of sections 6.1.3(d)-(f), 6.1.4(a)-(b), (h)-(j) and 6.1.5(a)-(b), (g),
         # as RFC 9618 section 5 replaces them, over the whole path at once.
-        initial = inputs.user_initial_policy_set
         outcome = resolve(
             certificates,
-            None if initial is None else set(initial),
-            initial_explicit_policy=inputs.initial_explicit_policy,
-            initial_policy_mapping_inhibit=inputs.initial_policy_mapping_inhibit,
-            initial_inhibit_any_policy=inputs.initial_any_policy_inhibit,
+            None if policy_set is None else set(policy_set),
+            initial_explicit_policy=explicit_policy,
+            initial_policy_mapping_inhibit=mapping_inhibit,
+            initial_inhibit_any_policy=any_policy_inhibit,
             max_depth=inputs.policy_max_depth,
             max_nodes=inputs.policy_max_nodes,
         )

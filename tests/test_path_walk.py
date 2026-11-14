@@ -11,11 +11,13 @@ from __future__ import annotations
 import datetime
 
 import asn1core
+import asn1core.build
 import pytest
-from builders import KEY, NOT_BEFORE, certificate, dn, oid
+from builders import ECDSA_SHA256, KEY, NOT_BEFORE, certificate, dn, oid
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkix.anchors import load_anchor
 from pkix.errors import MalformedExtension
@@ -121,6 +123,35 @@ def test_an_intermediate_without_basic_constraints_ca_is_rejected():
     result = path_walk(chain(ca_ext=[(CA_USAGE, True)]), ANCHOR, AT)
     assert result.status == "invalid"
     assert failed_step(result) == "6.1.4(k) CA certificate"
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_version_1_or_2_intermediate_is_rejected(version):
+    """RFC 5280 sec. 6.1.4(k): a version 1 or 2 certificate that is not self-issued is not accepted
+    as a CA unless it is verified out of band; pkix rejects it (ROADMAP row `validity.version1_ca`).
+    The certificate is built by `asn1core.build` because `cryptography` cannot write one."""
+    algorithm = asn1core.build.algorithm_identifier(ECDSA_SHA256)
+    tbs = asn1core.build.tbs_certificate(
+        serial=7,
+        signature_algorithm=algorithm,
+        issuer=dn("Root").public_bytes(),
+        not_before=NOT_BEFORE,
+        not_after=NOT_BEFORE + datetime.timedelta(days=3650),
+        subject=dn("CA").public_bytes(),
+        subject_public_key_info=KEY.public_key().public_bytes(
+            Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+        ),
+        version=version,
+    )
+    signature = KEY.sign(tbs, ec.ECDSA(hashes.SHA256()))
+    old = asn1core.parse_certificate(asn1core.build.certificate(tbs, algorithm, signature))
+    assert old.version == version - 1
+    leaf = certificate(dn("Leaf"), dn("CA"))
+    result = path_walk([leaf, old], ANCHOR, AT, UNCHECKED)
+    assert result.status == "invalid"
+    assert failed_step(result) == "6.1.4(k) CA certificate"
+    assert result.failure is not None
+    assert "version 1 or 2" in result.failure.detail
 
 
 def test_path_length_constraint_zero_stops_a_further_ca():

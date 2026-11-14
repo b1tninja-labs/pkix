@@ -19,6 +19,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
+from support import join, parts
 
 from pkix.anchors import load_anchor
 from pkix.result import PathInputs, PathResult, path_walk
@@ -437,6 +438,40 @@ def test_a_delta_crl_alone_is_never_a_complete_crl():
     result = _walk(_leaf(), [_delta(10, 11, [])])
     assert result.status == "invalid"
     assert "never used as a complete CRL" in _leaf_answer(result)
+
+
+_ECDSA_SHA256 = bytes.fromhex("300a06082a8648ce3d040302")
+_UNSIGNED = bytes.fromhex("300a06082b06010505070624")  # RFC 9925 section 3.1, id-alg-unsigned
+
+
+def _unsigned(der: bytes) -> bytes:
+    """The same CRL or certificate with RFC 9925's placeholder algorithm and an empty signature."""
+    tbs_content, _ = parts(der)
+    return join(tbs_content.replace(_ECDSA_SHA256, _UNSIGNED), _UNSIGNED + bytes.fromhex("030100"))
+
+
+def test_a_crl_that_is_unsigned_is_never_a_revocation_answer():
+    """RFC 9925 section 4: id-alg-unsigned is always invalid, so such a CRL says nothing."""
+    crl = _unsigned(_crl("CA", CA_KEY))
+    assert asn1core.parse_crl(crl).signature_algorithm == (1, 3, 6, 1, 5, 5, 7, 6, 36)
+    walked = _walk(_leaf(), [crl])
+    assert walked.status == "invalid"
+    assert "9925" in _leaf_answer(walked)
+    # A real CRL beside it still answers, and the unsigned one is not what answered.
+    assert _walk(_leaf(), [crl, _crl("CA", CA_KEY, number=2)]).valid
+
+
+def test_an_unsigned_crl_signer_certificate_is_refused_in_the_signer_path():
+    """RFC 9925 section 4: id-alg-unsigned never stands in for a signature in a certification path."""
+    other = _crl(
+        "Indirect Issuer",
+        INDIRECT_KEY,
+        revoked=[(100, None, [_certificate_issuer("Other CA")])],
+        extensions=[_idp(indirect=True)],
+    )
+    # The signer is a certificate "issued" by Root; swap its algorithm for the placeholder.
+    result = _walk(_indirect_leaf(), [other], certificates=[_unsigned(INDIRECT)])
+    assert result.status == "invalid"
 
 
 def test_asn1core_reads_the_crl_extensions_the_checker_uses():

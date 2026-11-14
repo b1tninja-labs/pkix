@@ -34,7 +34,13 @@ import sigwire.verify
 
 from . import _algorithms as alg
 from . import validity
-from .errors import MalformedExtension, PkixError, SignaturePolicyRefused, SignatureUnsupported
+from .errors import (
+    MalformedExtension,
+    PkixError,
+    SignaturePolicyRefused,
+    SignatureUnsupported,
+    UnsignedCertificate,
+)
 from .extensions import KEY_USAGE, duplicate_extension, parse_basic_constraints, parse_key_usage
 
 if TYPE_CHECKING:
@@ -764,6 +770,9 @@ class CrlChecker:
     ) -> _Skip | None:
         try:
             check_crl_signature(facts.crl, spki, policy=self.policy, parameters=parameters)
+        except UnsignedCertificate as exc:
+            # RFC 9925 section 4: always invalid, not an algorithm pkix lacks.
+            return _Skip(f"CRL signature: {exc}")
         except (SignatureUnsupported, SignaturePolicyRefused) as exc:
             return _Skip(f"CRL signature: {exc}", unsupported=True)
         except PkixError as exc:

@@ -375,12 +375,36 @@ def _refuse_malformed(kind: str, value: str) -> None:
                 f"dNSName {value!r} has a trailing dot, which preferred name syntax does not "
                 "allow (RFC 5280 sec. 4.2.1.6)"
             )
+        bad = next((c for c in value if c == "\\" or c <= " " or ord(c) == 0x7F), None)
+        if bad is not None:
+            raise MalformedExtension(
+                f"dNSName {value!r} contains {bad!r}, which preferred name syntax does not allow "
+                "(RFC 5280 sec. 4.2.1.6)"
+            )
     elif kind == "uniformResourceIdentifier":
         bad = next((c for c in value if c == "\\" or c <= " " or ord(c) == 0x7F), None)
         if bad is not None:
             raise MalformedExtension(
                 f"URI {value!r} contains {bad!r}, which RFC 3986 sec. 2 does not allow"
             )
+
+
+def _refuse_malformed_mailbox_host(mailbox: str, host: str) -> None:
+    """Refuse a mailbox whose host is not a domain, as `_refuse_malformed` does for a dNSName.
+
+    The host of a mailbox is compared as text (RFC 5280 sec. 4.2.1.10, RFC 9598 sec. 6), so
+    `bob@example.com.` would escape an exclusion of `example.com` and `bob@www.example.com.` one of
+    `.example.com`. An empty label (a leading, trailing or doubled dot), a space or other control
+    character, and a backslash are not part of a domain (RFC 5321 sec. 4.1.2); an address literal in
+    brackets is left to the comparison, where it matches no domain constraint.
+    """
+    if host.startswith("["):
+        return
+    if "" in host.split(".") or any(c == "\\" or c <= " " or ord(c) == 0x7F for c in host):
+        raise MalformedExtension(
+            f"mailbox {mailbox!r} has a host that is not a domain "
+            "(an empty label, a space or a backslash; RFC 5321 sec. 4.1.2)"
+        )
 
 
 def _is_dotted(base: str) -> bool:
@@ -508,6 +532,7 @@ def _within(name: GeneralName, subtree: Subtree) -> bool:
         local, at, host = value.rpartition("@")
         if not at or not local or not host:
             raise MalformedExtension(f"rfc822Name {value!r} is not local-part@host")
+        _refuse_malformed_mailbox_host(value, host)
         return _host_within(mailbox_domain_form(host), mailbox_domain_form(base))
     # uniformResourceIdentifier
     host_name = _uri_host(value)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 
+import asn1core
 import pytest
 from builders import certificate, dn
 from cryptography import x509
@@ -513,10 +514,24 @@ def test_an_srv_name_that_is_not_a_non_empty_ia5_string_is_ignored(
     raw: bytes, tag: int, reason: str
 ) -> None:
     """RFC 4985 Appendix A.1: `SRVName ::= IA5String (SIZE (1..MAX))`."""
-    result = verify_service_identity(
-        cert(srv_name(raw, tag=tag)), srv_reference_identifier("_imaps.isp.example")
-    )
+    # `asn1core.build` refuses to encode a value outside the IA5 alphabet, as it should; the hostile
+    # certificate is therefore built with a placeholder of the same length and the bytes are swapped in.
+    placeholder = bytes(0x78 if b >= 0x80 else b for b in raw)
+    built = cert(srv_name(placeholder, tag=tag))
+    if placeholder != raw:
+        hostile = built.raw.replace(
+            bytes([tag, len(raw)]) + placeholder, bytes([tag, len(raw)]) + raw
+        )
+        assert hostile != built.raw
+        built = asn1core.parse_certificate(hostile)
+    result = verify_service_identity(built, srv_reference_identifier("_imaps.isp.example"))
     assert not result.matched
+    if placeholder != raw:
+        # asn1core's strict reader now refuses the whole subjectAltName for a character outside the IA5
+        # alphabet (a stronger refusal than ignoring the one name), so nothing is matched and nothing listed.
+        assert "outside its X.680 alphabet" in result.reason
+        assert result.ignored == ()
+        return
     assert len(result.ignored) == 1
     assert result.ignored[0].kind == "SRV-ID"
     assert reason in result.ignored[0].reason

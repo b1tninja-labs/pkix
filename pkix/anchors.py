@@ -21,10 +21,28 @@ import sigwire.verify
 from . import _algorithms as alg
 from . import names
 from .errors import MalformedCertificate, PkixError
-from .extensions import require_unique_extensions
+from .extensions import (
+    ANY_POLICY,
+    BASIC_CONSTRAINTS,
+    CERTIFICATE_POLICIES,
+    INHIBIT_ANY_POLICY,
+    POLICY_CONSTRAINTS,
+    parse_basic_constraints,
+    parse_certificate_policies,
+    parse_inhibit_any_policy,
+    parse_policy_constraints,
+    require_unique_extensions,
+)
 from .validity import SignatureResult, check_signature_with_spki
 
-__all__ = ["Subtree", "TrustAnchor", "anchor_name_constraints", "load_anchor"]
+__all__ = [
+    "AnchorControls",
+    "Subtree",
+    "TrustAnchor",
+    "anchor_controls",
+    "anchor_name_constraints",
+    "load_anchor",
+]
 
 # sec. 6.1.1(h) gives a set of subtree roots "for each name type (e.g., X.500 distinguished
 # names, email addresses, or IP addresses)". Spelled the way GeneralName spells them, so a
@@ -304,6 +322,56 @@ def _subtree_roots(subtrees: Sequence[Subtree]) -> dict[str, tuple[names.Subtree
             raise ValueError(f"name type {subtree.name_type!r} has no comparison")
         out.setdefault(general.kind, []).append(names.Subtree(general))
     return {kind: tuple(items) for kind, items in out.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorControls:
+    """The path controls other than name constraints that a trust anchor certificate carries.
+
+    RFC 5937 sec. 3.2 turns each into an input of the RFC 5280 walk: `policies` narrows
+    user-initial-policy-set (None when the anchor lists none, or lists anyPolicy, which narrows
+    nothing), the three flags set initial-any-policy-inhibit, initial-explicit-policy and
+    initial-policy-mapping-inhibit (the skip value of an extension is not consulted: its presence is
+    the signal), and `path_length` is the pathLenConstraint that becomes max_path_length.
+    `critical_extensions` lists every extension of the certificate marked critical, so the caller
+    can refuse one it does not recognise (RFC 5937 sec. 2).
+    """
+
+    policies: frozenset[str] | None
+    inhibit_any_policy: bool
+    require_explicit_policy: bool
+    inhibit_policy_mapping: bool
+    path_length: int | None
+    critical_extensions: tuple[str, ...]
+
+
+def anchor_controls(anchor: TrustAnchor) -> AnchorControls | None:
+    """The RFC 5937 sec. 3.2 policy, inhibit and path length controls of `anchor`, or None.
+
+    None means the anchor was given without a certificate, so it carries none. A malformed extension
+    raises `MalformedExtension`.
+    """
+    if anchor.certificate is None:
+        return None
+    certificate = asn1core.parse_certificate(anchor.certificate)
+    require_unique_extensions(certificate.extensions, "the trust anchor certificate")
+    listed = parse_certificate_policies(certificate.extension(CERTIFICATE_POLICIES))
+    policies: frozenset[str] | None = None
+    if listed is not None and ANY_POLICY not in {p.policy for p in listed}:
+        policies = frozenset(p.policy for p in listed)
+    constraints = parse_policy_constraints(certificate.extension(POLICY_CONSTRAINTS))
+    basic = parse_basic_constraints(certificate.extension(BASIC_CONSTRAINTS))
+    return AnchorControls(
+        policies=policies,
+        inhibit_any_policy=parse_inhibit_any_policy(certificate.extension(INHIBIT_ANY_POLICY))
+        is not None,
+        require_explicit_policy=constraints is not None
+        and constraints.require_explicit_policy is not None,
+        inhibit_policy_mapping=constraints is not None
+        and constraints.inhibit_policy_mapping is not None,
+        path_length=None if basic is None else basic.path_length,
+        critical_extensions=tuple(e.dotted_oid for e in certificate.extensions if e.critical),
+    )
 
 
 def anchor_name_constraints(

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import asn1core
+import asn1core.build
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed25519, rsa
@@ -70,19 +71,29 @@ def mint(
 
 
 def tlv(tag: int, content: bytes) -> bytes:
-    return bytes([tag]) + asn1core.encode_length(len(content)) + content
+    """One element from its identifier octet (a low tag number, any class) and its content octets.
+
+    The identifier is turned into an `asn1core.Tag` and encoded by `asn1core.build.tlv`, so the
+    length is always the minimal definite form.
+    """
+    number = tag & 0x1F
+    if number == 0x1F:
+        raise ValueError("a high tag number is not a single identifier octet")
+    return asn1core.build.tlv(
+        asn1core.Tag(number, bool(tag & 0x20), asn1core.TagClass(tag >> 6)), content
+    )
 
 
 def parts(der: bytes) -> tuple[bytes, bytes]:
     """(tbsCertificate content octets, the signatureAlgorithm and signatureValue TLVs)."""
-    top, _ = asn1core.decode(der, der=True)
-    tbs, algorithm, signature = top.children
-    return tbs.content(), algorithm.raw + signature.raw
+    document = asn1core.signed_document_parts(der)
+    outer, _ = asn1core.decode(der, der=True)
+    return document.tbs.content(), outer.content()[len(document.to_be_signed) :]
 
 
 def join(tbs_content: bytes, rest: bytes) -> bytes:
     """Reassemble a certificate from edited parts, with every enclosing length recomputed."""
-    return tlv(0x30, tlv(0x30, tbs_content) + rest)
+    return asn1core.build.sequence(asn1core.build.sequence(tbs_content), rest)
 
 
 def replace_everywhere(der: bytes, old: bytes, new: bytes) -> bytes:

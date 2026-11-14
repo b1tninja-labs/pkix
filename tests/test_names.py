@@ -541,6 +541,47 @@ def test_a_dns_name_with_a_trailing_dot_is_refused_under_a_dns_constraint(name):
         check_certificate(leaf, exclude("dNSName", "example.com"), final=True)
 
 
+@pytest.mark.parametrize(
+    "name", ["www.example.com ", "www.example.com\t", "www.example.com\x00", "www.example\\.com"]
+)
+def test_a_dns_name_with_a_space_or_control_character_is_refused_under_a_dns_constraint(name):
+    """The same text-comparison escape as the trailing dot: `www.example.com ` is not within
+    `example.com` as text, and no resolver would take it for anything else."""
+    with pytest.raises(MalformedExtension):
+        holds("dNSName", name, exclude("dNSName", "example.com"))
+    with pytest.raises(MalformedExtension):
+        holds("dNSName", name, permit("dNSName", "example.com"))
+
+
+@pytest.mark.parametrize("kind", ["rfc822Name", "SmtpUTF8Mailbox"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "example.com.",
+        "www.example.com.",
+        ".example.com",
+        "www..example.com",
+        "example.com ",
+        "ex ample.com",
+        "example.com\t",
+        "example\\.com",
+    ],
+)
+def test_a_mailbox_host_that_is_not_a_clean_domain_is_refused_under_an_email_constraint(kind, host):
+    """RFC 5280 sec. 4.2.1.10 compares the host of the mailbox; a trailing dot, an empty label or a
+    space is not a domain (RFC 5321 sec. 4.1.2), and text comparison let `bob@example.com.` through
+    an exclusion of `example.com` and `bob@www.example.com.` through one of `.example.com`."""
+    local = "bob" if kind == "rfc822Name" else "böb"
+    name = f"{local}@{host}"
+    for constraints in (
+        exclude("rfc822Name", "example.com"),
+        exclude("rfc822Name", ".example.com"),
+        permit("rfc822Name", "example.com"),
+    ):
+        with pytest.raises(MalformedExtension):
+            holds(kind, name, constraints)
+
+
 def test_a_dns_constraint_base_with_a_trailing_dot_is_refused_when_parsed():
     ca = _constraint_certificate(excluded=[x509.DNSName("example.com.")])
     with pytest.raises(MalformedExtension, match="trailing"):
