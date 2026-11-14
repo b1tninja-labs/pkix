@@ -6,6 +6,15 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `pkix.chain.issuer_edges()`: every name-linked (issuer, subject) pair over a bag of certificates (RFC 5280
+  sec. 7.1), with the signature outcome kept in five classes, key-identifier agreement, cA, and self-issued
+  and self-signed flags as evidence. `PkixLimitExceeded` (new) bounds the bag. Built for `trustatlas`.
+- Ed448 certificates and CRLs verify through `sigwire[verify]` (RFC 8410, RFC 8032 sec. 5.2); id-Ed448 with
+  parameters is `MalformedAlgorithm`. Compressed EC points stay `SignatureUnsupported` until sigwire
+  decompresses them.
+- SRV-ID and URI-ID service identity (RFC 9525 sec. 6.2, 6.5; RFC 4985): `identity.srv_reference_identifier()`,
+  `identity.uri_reference_identifier()`, `identity.verify_reference_identifiers()`; `verify_service_identity()`
+  accepts a `ReferenceIdentifier`.
 - `pkix.cab.member()` and `pkix.cab.members()`: Microsoft Cabinet (MS-CAB) member extraction with MSZIP
   inflation, CFDATA checksums verified, and `MalformedCabinet` / `UnsupportedCabinet` (new in
   `pkix.errors`) as the only refusals. Implemented against Microsoft's "Microsoft Cabinet Format" and
