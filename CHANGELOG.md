@@ -49,6 +49,32 @@ From the round-11 review of the validators (review B). Two of these change what 
   `MalformedExtension` under a constraint of their name type, as is a constraint base spelled that way; the
   textual comparison used to let them past an exclusion.
 
+From rounds 12 to 14 (the validators and the RFC 9549, RFC 9598 and RFC 9925 audit). These refuse what was
+accepted before.
+
+- **A repeated extension is refused** (RFC 5280 section 4.2: "MUST NOT include more than one instance"). A
+  certificate in a path, a trust anchor certificate used for constraints, a certificate offered to
+  `identity.verify_service_identity` (answered as a mismatch), a CRL, a CRL entry and an extensionRequest of a
+  PKCS #10 request (`extensions.check_request_extensions`) that repeat an extension are `MalformedExtension`
+  or an invalid path; the readers used to disagree (first instance or last). Sections 5.2 and 5.3 carry no such
+  sentence for CRLs and their entries, so there it is pkix's fail-closed choice, not a quotation. New helpers
+  `extensions.duplicate_extension` and `require_unique_extensions`.
+- **RFC 5937 trust anchor controls are on by default** (`anchors.anchor_controls()`, applied by `path_walk` as
+  step "6.1.1 trust anchor controls (RFC 5937 sec. 3.2)" under `PathInputs.enforce_trust_anchor_constraints`,
+  which is already True; set it False to switch them off): the anchor's certificatePolicies narrow
+  `user_initial_policy_set`, an inhibitAnyPolicy or policyConstraints extension sets the initial inhibit and
+  explicit-policy flags, a basicConstraints pathLenConstraint becomes the maximum path length, **a trust anchor
+  with no subject name now fails the path**, and **an unrecognised critical extension on the anchor
+  certificate fails it**. Anchors that loaded and validated before can fail now. RFC 5914 TrustAnchorInfo is
+  still not read.
+- **A malformed mailbox or DNS name under a name constraint is `MalformedExtension`**: a mailbox
+  (rfc822Name or SmtpUTF8Mailbox) whose host has a trailing dot, an empty label, a space, a backslash or a
+  control character, and a dNSName with a space, control character or backslash. `bob@example.com.` used to
+  pass an exclusion of `example.com`.
+- **A CRL signed with id-alg-unsigned is an undetermined CRL** (RFC 9925 section 4: receivers MUST reject
+  it), reported as "invalid" quoting the RFC where it had been "unsupported" next to algorithms pkix merely
+  lacks; an unsigned certificate offered as an indirect-CRL signer fails that signer's path.
+
 ### Added
 
 - `chain.Limits`, `chain.iter_candidates()`, `errors.PathSearchLimit`, `anchors.anchor_name_constraints()`,
