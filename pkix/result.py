@@ -50,6 +50,7 @@ from .extensions import (
     KEY_USAGE,
     POLICY_CONSTRAINTS,
     POLICY_MAPPINGS,
+    duplicate_extension,
     parse_basic_constraints,
     parse_key_usage,
 )
@@ -279,6 +280,18 @@ def _revocation(walk: _Walk, i: int, request: RevocationRequest, inputs: PathInp
     raise walk.fail(i, step, f"{answer.status}: {answer.reason}")
 
 
+def _unique_extensions(walk: _Walk, i: int, certificate: asn1core.Certificate) -> None:
+    """RFC 5280 section 4.2: no more than one instance of an extension, checked before any is read."""
+    duplicated = duplicate_extension(certificate.extensions)
+    if duplicated is not None:
+        raise walk.fail(
+            i,
+            "4.2 extension uniqueness",
+            f"more than one instance of extension {duplicated} (RFC 5280 sec. 4.2)",
+        )
+    walk.ok(i, "4.2 extension uniqueness")
+
+
 def _critical(walk: _Walk, i: int, certificate: asn1core.Certificate, step: str) -> None:
     for ext in certificate.extensions:
         if ext.critical and ext.dotted_oid not in PROCESSED_EXTENSIONS:
@@ -377,6 +390,7 @@ def path_walk(
             )
         for i, certificate in enumerate(reversed(certificates), start=1):
             # ---- 6.1.3 basic certificate processing
+            _unique_extensions(walk, i, certificate)
             _signature(walk, i, certificate, working_spki, inputs, working_parameters)
             window = validity.check_validity(certificate, at)
             if not window.ok:

@@ -12,6 +12,7 @@ confused with an empty value.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import asn1core
@@ -24,6 +25,8 @@ __all__ = [
     "BasicConstraints",
     "PolicyConstraints",
     "PolicyInformation",
+    "check_request_extensions",
+    "duplicate_extension",
     "key_usage",
     "parse_basic_constraints",
     "parse_certificate_policies",
@@ -31,6 +34,7 @@ __all__ = [
     "parse_key_usage",
     "parse_policy_constraints",
     "parse_policy_mappings",
+    "require_unique_extensions",
 ]
 
 BASIC_CONSTRAINTS = "2.5.29.19"
@@ -53,6 +57,48 @@ _KEY_USAGE_BITS = (
     "encipherOnly",
     "decipherOnly",
 )
+
+
+def duplicate_extension(extensions: Iterable[asn1core.Extension]) -> str | None:
+    """The dotted OID of the first extension that occurs more than once, or None.
+
+    RFC 5280 section 4.2: "A certificate MUST NOT include more than one instance of a particular
+    extension." `Certificate.extension()` answers with the first instance and a dictionary keyed by
+    OID keeps the last, so a document with two is read two ways by two consumers.
+    """
+    seen: set[tuple[int, ...]] = set()
+    for ext in extensions:
+        if ext.oid in seen:
+            return ext.dotted_oid
+        seen.add(ext.oid)
+    return None
+
+
+def require_unique_extensions(extensions: Iterable[asn1core.Extension], what: str) -> None:
+    """Raise `MalformedExtension` naming the OID when `extensions` repeats one.
+
+    `what` says which structure carried them ("a certificate", "a CRL", "a CRL entry", ...). The
+    certificate rule is RFC 5280 section 4.2. Sections 5.2 and 5.3 carry no such sentence for CRLs and
+    their entries, which share the `Extensions` type of Appendix A.1; pkix applies the same rule
+    there, because a CRL that two readers can read two ways is not evidence for either.
+    """
+    duplicated = duplicate_extension(extensions)
+    if duplicated is not None:
+        raise MalformedExtension(f"{what} has more than one instance of extension {duplicated}")
+
+
+def check_request_extensions(request: asn1core.CertificationRequest) -> None:
+    """Refuse a certification request whose extensionRequest repeats an extension.
+
+    The extensions a PKCS #10 request asks for become the extensions of the certificate, which
+    RFC 5280 section 4.2 allows one instance of each. Raises `MalformedExtension`, also for an
+    extensionRequest that `asn1core` refuses (it is single-valued, RFC 2985 section 5.4.2).
+    """
+    try:
+        requested = asn1core.requested_extensions(request)
+    except asn1core.Asn1Error as exc:
+        raise MalformedExtension(f"extensionRequest: {exc}") from exc
+    require_unique_extensions(requested, "a certification request")
 
 
 def _decode(ext: asn1core.Extension, what: str) -> asn1core.Node:

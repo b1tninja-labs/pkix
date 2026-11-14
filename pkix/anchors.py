@@ -21,6 +21,7 @@ import sigwire.verify
 from . import _algorithms as alg
 from . import names
 from .errors import MalformedCertificate, PkixError
+from .extensions import require_unique_extensions
 from .validity import SignatureResult, check_signature_with_spki
 
 __all__ = ["Subtree", "TrustAnchor", "anchor_name_constraints", "load_anchor"]
@@ -331,6 +332,7 @@ def anchor_name_constraints(
         constraints = names.NameConstraints(permitted=_subtree_roots(anchor.permitted_subtrees))
     if enforce_certificate_constraints and anchor.certificate is not None:
         certificate = asn1core.parse_certificate(anchor.certificate)
+        require_unique_extensions(certificate.extensions, "the trust anchor certificate")
         extension = names.parse_name_constraints(certificate.extension(names.NAME_CONSTRAINTS))
         if extension is not None:
             constraints = extension if constraints is None else constraints.restrict(extension)

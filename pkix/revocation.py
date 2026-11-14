@@ -35,7 +35,7 @@ import sigwire.verify
 from . import _algorithms as alg
 from . import validity
 from .errors import MalformedExtension, PkixError, SignaturePolicyRefused, SignatureUnsupported
-from .extensions import KEY_USAGE, parse_basic_constraints, parse_key_usage
+from .extensions import KEY_USAGE, duplicate_extension, parse_basic_constraints, parse_key_usage
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -400,6 +400,12 @@ def _facts(crl: asn1core.Crl) -> _CrlFacts:
     unknown = [o for o, e in ext.items() if e.critical and o not in _KNOWN_CRL_EXTENSIONS]
     if unknown:
         problem = f"critical CRL extension {unknown[0]} not processed (RFC 5280 sec. 5.2)"
+    repeated = duplicate_extension(crl.extensions)
+    if repeated is not None:
+        problem = (
+            f"the CRL has more than one instance of extension {repeated} "
+            "(RFC 5280 sec. 4.2 for certificates; the CRL would be read two ways)"
+        )
     idp = number = base = None
     aki_key_id = None
     entries: list[_Entry] = []
@@ -420,6 +426,12 @@ def _facts(crl: asn1core.Crl) -> _CrlFacts:
         issuer: tuple[asn1core.extensions.GeneralName, ...] = (_directory(crl.issuer),)
         for revoked in crl.revoked:
             entry_ext = {e.dotted_oid: e for e in revoked.extensions}
+            repeated = duplicate_extension(revoked.extensions)
+            if repeated is not None:
+                problem = problem or (
+                    f"a CRL entry has more than one instance of extension {repeated} "
+                    "(a CRL entry would be read two ways)"
+                )
             if any(e.critical and o not in _KNOWN_ENTRY_EXTENSIONS for o, e in entry_ext.items()):
                 problem = problem or (
                     "a CRL entry has a critical extension not processed (RFC 5280 sec. 5.3)"

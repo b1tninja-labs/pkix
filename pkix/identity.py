@@ -49,6 +49,7 @@ import asn1core
 import idnawire
 
 from .errors import InvalidReferenceIdentifier, MalformedCertificate, MalformedExtension
+from .extensions import duplicate_extension
 from .names import SUBJECT_ALT_NAME, GeneralName, parse_subject_alt_name
 
 __all__ = [
@@ -228,6 +229,15 @@ def verify_service_identity(
     """
     reference = reference_identifier(host)
     cert = _certificate(certificate)
+    repeated = duplicate_extension(cert.extensions)
+    if repeated is not None:
+        return IdentityMatch(
+            False,
+            reference,
+            None,
+            (),
+            f"the certificate has more than one instance of extension {repeated} (RFC 5280 sec. 4.2)",
+        )
     extension = cert.extension(SUBJECT_ALT_NAME)
     if extension is None:
         return IdentityMatch(False, reference, None, (), "the certificate has no subjectAltName")
