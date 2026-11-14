@@ -22,10 +22,28 @@
 | RFC 8398 | Proposed Standard, **obsolete** (by RFC 9598) | 2018-05 | 2026-11-13 |
 | RFC 6125 | Proposed Standard, **obsolete** (by RFC 9525) | 2011-03 | 2026-11-13 |
 | RFC 8399 | Proposed Standard, **obsolete** (by RFC 9549) | 2018-05 | 2026-11-13 |
+| RFC 1951 | Informational (current; 0 verified errata, 2 reported) | 1996-05 | 2026-11-14 |
 
 All dates and statuses above were read with `rfclib` (`info`) on 2026-11-13. Two documents that older
 notes in this repository list as live updates of RFC 5280, RFC 8398 and RFC 8399, are obsolete: implement
 RFC 9598 and RFC 9549, which replace them. Neither obsolete RFC is a source for any row.
+
+## Vendor documents (milestone M7)
+
+Not in the RFC series, so read from the publisher's pages and recorded here (citation rule 4). Retrieved
+2026-11-14; ROADMAP.md row `m7.document` and the section "M7 is blocked on a document" give the URLs.
+
+| Document | Edition | Used by |
+|---|---|---|
+| Microsoft, "Microsoft Cabinet Format" (learn.microsoft.com `previous-versions/bb417343(v=msdn.10)`), chapters "Cabinet File Format" and "Microsoft MSZIP Data Compression Format" | ms.date 2013-11-19; text (c) 1997 | `pkix/cab.py` |
+| Microsoft, "[MS-MCI]: Microsoft ZIP (MSZIP) Compression and Decompression Data Structure", section Structures | page updated 2019-02-14 | `pkix/cab.py` (MSZIP inflation, with RFC 1951 for the blocks) |
+| Microsoft, "FCIAddFile function (fci.h)" | Win32 API reference, read 2026-11-14 | `pkix/cab.py` (`typeCompress` codes 0 and 1) |
+| Microsoft, `wincrypt.h` structures `CTL_INFO`, `CTL_ENTRY`, `CTL_USAGE` | ms.date 2018-12-05 | nothing yet: in-memory structures, not an encoding, so `ctl.root_program()` stays blocked |
+
+Known defects of the cabinet document, both handled in `pkix/cab.py`: the cbCFData paragraph says the
+field is absent when cfhdrRESERVE_PRESENT "is set" (read as a typo for "is not set"), and the CFDATA
+checksum is described as covering the reserve area in prose and not in the code (refused rather than
+chosen when a reserve and a checksum meet).
 
 ## Who updates whom, and what each one changes in this project
 

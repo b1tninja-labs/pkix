@@ -11,6 +11,7 @@ from __future__ import annotations
 __all__ = [
     "InvalidReferenceIdentifier",
     "MalformedAlgorithm",
+    "MalformedCabinet",
     "MalformedCertificate",
     "MalformedExtension",
     "PathSearchLimit",
@@ -19,6 +20,7 @@ __all__ = [
     "SignaturePolicyRefused",
     "SignatureUnsupported",
     "UnsignedCertificate",
+    "UnsupportedCabinet",
     "UnsupportedConstraint",
 ]
 
@@ -111,3 +113,17 @@ class PathSearchLimit(PkixError):
         self.value = value
         message = f"candidate path search stopped at Limits.{limit} = {value}"
         super().__init__(f"{message}: {detail}" if detail else message)
+
+
+class MalformedCabinet(PkixError, ValueError):
+    """The bytes break the Microsoft Cabinet Format: a wrong signature, a size that disagrees with
+    the input, a record or CFDATA block past the end, a failed checksum, an MSZIP block that does
+    not inflate to its stated size. Raised by `pkix.cab`; nothing in the cabinet has been read.
+    """
+
+
+class UnsupportedCabinet(PkixError):
+    """A well-formed cabinet that `pkix.cab` does not read: one of a multi-cabinet set, LZX or
+    Quantum compression, a name whose octets depend on a locale. A statement about pkix, not about
+    the cabinet.
+    """

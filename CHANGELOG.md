@@ -4,6 +4,14 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `pkix.cab.member()` and `pkix.cab.members()`: Microsoft Cabinet (MS-CAB) member extraction with MSZIP
+  inflation, CFDATA checksums verified, and `MalformedCabinet` / `UnsupportedCabinet` (new in
+  `pkix.errors`) as the only refusals. Implemented against Microsoft's "Microsoft Cabinet Format" and
+  [MS-MCI], retrieved 2026-11-14; reads `authroot.stl` out of `authrootstl.cab` byte for byte as Windows
+  `expand.exe` does. `tools/fetch_ctl.py` caches the two pinned Microsoft CTL cabinets outside the tree.
+
 ### Security
 
 From the round-11 review of the validators (review B). Two of these change what a caller sees.

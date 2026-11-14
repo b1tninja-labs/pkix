@@ -77,10 +77,10 @@ drift apart within one release, and the document becomes useless exactly when it
 | `corpus.path_validation` | NIST PKITS 1.0.1 (247 cases of section 4), fetched by `tools/fetch_pkits.py` into a cache outside the tree, pinned by size and sha256; outcomes in `tests/pkits_cases.py` | `[ok]` | `tests/test_pkits.py::test_pkits_counts`: **247 pass, 0 not applicable, 0 fail** (2026-11-13; 178/69/0 before the revocation rows and DSA). The test skips, loudly, without the cached corpus | M6 |
 | `deps.sigprim_pin` | design: `sigwire[verify]` (merged from the retired `sigprim`, 2026-11-13) is unpublished, so CI and the wheel cannot resolve it yet | `[ ]` | (to be written) | M6 |
 | `store.remember()` | design | `[ ]` | `tests/test_obligations.py::remember` | - |
-| `m7.document` | MS-CAB and MS-CTL: no retrievable copy, see below | `[ ]` | (to be written) | M7 |
-| `cab.member()` | MS-CAB (vendor format, not an RFC). **Blocked by `m7.document`.** | `[ ]` | `tests/test_obligations.py::cab_member` | M7 |
-| `ctl.root_program()` | MS-CTL (vendor format, not an RFC). **Blocked by `m7.document`.** | `[ ]` | `tests/test_obligations.py::ctl_root_program` | M7 |
-| `ctl.signed_by_microsoft()` | MS-CTL Authenticode. **Blocked by `m7.document` and by `signeddata` (CMS/PKCS #7 verification).** | `[ ]` | `tests/test_obligations.py::ctl_signed_by_microsoft` | M7 |
+| `m7.document` | MS-CAB **retrieved 2026-11-14**: "Microsoft Cabinet Format" (learn.microsoft.com `previous-versions/bb417343(v=msdn.10)`, ms.date 2013-11-19, text (c) 1997, with its MSZIP chapter), "[MS-MCI]" section Structures (updated 2019-02-14) and "FCIAddFile function (fci.h)" for the `typeCompress` codes; see "M7 is blocked on a document" below. MS-CTL **still missing**: Microsoft documents only the in-memory `CTL_INFO`, `CTL_ENTRY` and `CTL_USAGE` structures of `wincrypt.h` (ms.date 2018-12-05), which name the fields but give no ASN.1 module, so no tag, OPTIONAL or DEFAULT, and no content-type OID. Lease refused 2026-11-14 (`NOT_READY`: project not Active); worked at the owner's request to unblock `trustatlas` | `[part]` | `tests/test_cab.py::test_the_sample_cabinet_of_the_document_reads_as_its_two_files` (the document's own sample) | M7 |
+| `cab.member()` | "Microsoft Cabinet Format" (CFHEADER, CFFOLDER, CFFILE, CFDATA, Checksum Method, UTF Encoding Method) and [MS-MCI] (MSZIP: `CK`, RFC 1951 blocks, history kept, 32 KB) as recorded in `m7.document`: `cab.member(cab, name)` and `cab.members(cab)` return `Member` records (name, inflated data, compression, folder, raw date, time and attribs) from one self-contained cabinet, every non-zero CFDATA checksum verified and every block's size checked. `MalformedCabinet` for bytes that break the format (wrong signature, truncation, `cbCabinet` disagreeing with the input, a record or block past the end, a bad checksum, an MSZIP block without `CK` or inflating to other than `cbUncomp`, a member above `limit` (16 MiB by default) or past its folder); `UnsupportedCabinet` for a cabinet set, a continued folder or block, LZX, Quantum, a version other than 1.x, a locale-dependent name, and a per-datablock reserve with a checksum (the document gives two readings). Byte for byte what Windows `expand.exe` writes for the pinned `authrootstl.cab` (`authroot.stl`, 204,675 octets) and `disallowedcertstl.cab` (`disallowedcert.stl`, 6,704); the cabinets are cached outside the tree by `tools/fetch_ctl.py` and that test skips loudly without them. Lease refused 2026-11-14 (`NOT_READY`: project not Active), see `m7.document` | `[ok]` | `tests/test_cab.py::test_the_pinned_microsoft_ctl_cabinets_yield_what_expand_exe_wrote`; `tests/test_cab.py::test_a_cabinet_written_by_makecab_reads_back`; `tests/test_cab.py::test_the_sample_cabinet_of_the_document_reads_as_its_two_files`; `tests/test_cab.py::test_the_checksum_method_reproduces_the_csum_of_the_sample`; `tests/test_cab.py::test_every_truncation_is_refused_as_malformed`; `tests/test_cab.py::test_a_wrong_signature_is_refused`; `tests/test_cab.py::test_an_oversized_member_is_refused_before_anything_is_inflated`; `tests/test_cab.py::test_a_block_that_inflates_past_cb_uncomp_is_refused`; `tests/test_cab.py::test_no_mutation_of_a_cabinet_escapes_as_anything_but_a_pkix_error` | M7 |
+| `ctl.root_program()` | MS-CTL (vendor format, not an RFC). **Blocked by `m7.document`**, now on its CTL half only: the bytes are reachable (`cab.member(..., "authroot.stl")`), the encoding of what they hold is not documented anywhere found | `[ ]` | `tests/test_obligations.py::ctl_root_program` | M7 |
+| `ctl.signed_by_microsoft()` | MS-CTL Authenticode. **Blocked by `m7.document` and by `signeddata` (CMS/PKCS #7 verification).** The second block is a dependency direction, not an absence: `signeddata` exists and its `verify()` already asks `pkix.result.validate` for the signer's path (its row `verify.cert_chain`), so pkix importing `signeddata` would be a cycle. Owner decision: the CMS check moves to `signeddata` (or a composer above both), or this row leaves pkix | `[ ]` | `tests/test_obligations.py::ctl_signed_by_microsoft` | M7 |
 
 ### What the new rows record
 
@@ -308,6 +308,24 @@ variable-length name field. That is the field whose exact terminator and padding
 document, because a one-byte error there produces a file list that looks entirely plausible. No field
 layout, offset, or padding rule is asserted anywhere in this file.
 
+Found on 2026-11-14, by a route the two tables above did not try. Microsoft's site search
+(`learn.microsoft.com/api/search?search=tcompTYPE_MSZIP`) leads to the pages that still carry the
+format, and the cabinet document lives under **previous-versions**, not openspecs:
+
+| Source | Result |
+|---|---|
+| `https://learn.microsoft.com/en-us/previous-versions/bb417343(v=msdn.10)` | **HTTP 200**, 282,783 octets: "Microsoft Cabinet Format", ms.date 2013-11-19, text (c) 1997. Byte-level CFHEADER, CFFOLDER, CFFILE and CFDATA tables, the CSUMCompute source, the UTF Encoding Method, a 253-octet sample cabinet with its checksum, and the chapter "Microsoft MSZIP Data Compression Format" |
+| `https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-mci/3048c471-f739-4d30-bcb3-a962cfe84a69` | **HTTP 200**: "[MS-MCI]" Structures, updated 2019-02-14. MSZIP in normative language: the signature 0x43 0x4B, RFC 1951 blocks, history maintained, at most 32 KB per block |
+| `https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fciaddfile` | **HTTP 200**: `tcompTYPE_NONE` 0x0000 and `tcompTYPE_MSZIP` 0x0001. The cabinet document defers the codes to "each compression format's specification" and the MSZIP chapter gives none, so reading the API values as the on-disk ones is a reading; the document's sample (0) and both Microsoft cabinets (1) agree with it |
+| `https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-ctl_info` (and `ctl_entry`, `ctl_usage`) | **HTTP 200**, ms.date 2018-12-05, but an in-memory C structure, not an encoding. No search on the site for the CTL's ASN.1, `szOID_CTL` or `authroot.stl` found one |
+
+Two things the cabinet document settled. The CFFILE name that failed twice above is NUL-terminated with
+no padding; the failure was the probe's. And the document is not free of error: it says cbCFData is
+absent when cfhdrRESERVE_PRESENT "is set", against its own structure and the two sibling fields, and it
+describes the checksum as covering the CFDATA reserve in one sentence and not in its code. `pkix.cab`
+reads the first as a typo and refuses to choose on the second (both are in its docstrings).
+`cab.member()` was implemented against these pages and moved to `[ok]`; the two CTL rows stay `[ ]`.
+
 **Exit rule for M7, therefore:** it is implemented against a retrieved copy of the specification, with
 the document's title and revision recorded in the commit that lands the code. A row may not move from
 `[ ]` on the strength of a parser that agrees with itself; it moves when the pinned
@@ -402,8 +420,8 @@ same commit, because leaving it standing would make the two documents disagree a
   salt length is always known and `check_signature` passes exactly that number to `sigwire[verify]`, never its
   "auto" mode (`test_pss_parameters_are_read_with_their_defaults`). What stays open is the
   restriction an `id-RSASSA-PSS` *key* carries (RFC 4055 §3.3), which is row `algorithms.rsassa_pss_key`.
-- **MS-CAB and MS-CTL remain unreachable** (M7). The dead ends are tabulated above so the next
-  attempt starts past them.
+- **MS-CTL remains unreachable** (M7); MS-CAB was found on 2026-11-14 and `cab.member()` is done. The dead
+  ends are tabulated above so the next attempt starts past them.
 
 ## 6. Publication checklist
 
