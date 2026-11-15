@@ -16,11 +16,12 @@ import pathlib
 import time
 
 import asn1core
+import asn1core.build
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from support import build_certificate
 
 from pkix.anchors import load_anchor
 from pkix.chain import Limits, candidates, iter_candidates, may_issue
@@ -49,10 +50,6 @@ def x1() -> asn1core.Certificate:
 _NOT_BEFORE = datetime.datetime(2024, 1, 1)
 
 
-def name(text: str) -> x509.Name:
-    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, text)])
-
-
 def mint(
     subject: str,
     issuer: str,
@@ -64,32 +61,53 @@ def mint(
     path_length: int | None = None,
     key_identifiers: bool = False,
 ) -> asn1core.Certificate:
-    """A v3 certificate with basicConstraints, signed here because pkix never signs.
+    """A v3 certificate with basicConstraints, built by `asn1core.build` and signed here because
+    pkix never signs.
 
     `key_identifiers` adds a subjectKeyIdentifier for `key` and an authorityKeyIdentifier for
-    `issuer_key`, the pair discovery uses to order candidates."""
-    builder = (
-        x509.CertificateBuilder()
-        .subject_name(name(subject))
-        .issuer_name(name(issuer))
-        .public_key(key.public_key())
-        .serial_number(serial)
-        .not_valid_before(_NOT_BEFORE)
-        .not_valid_after(_NOT_BEFORE + datetime.timedelta(days=3650))
-        .add_extension(x509.BasicConstraints(ca=ca, path_length=path_length), critical=True)
-    )
+    `issuer_key`, the pair discovery uses to order candidates: each the SHA-1 of the key's
+    subjectPublicKey octets (RFC 5280 sec. 4.2.1.2, method 1)."""
+    extensions = [asn1core.build.basic_constraints(ca, path_length, critical=True)]
     if key_identifiers:
-        builder = builder.add_extension(
-            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
-        ).add_extension(
-            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
-            critical=False,
+        extensions += [
+            asn1core.build.subject_key_identifier(_key_id(key)),
+            asn1core.build.authority_key_identifier(_key_id(issuer_key)),
+        ]
+    return asn1core.parse_certificate(
+        build_certificate(
+            key,
+            issuer_key,
+            subject=subject,
+            issuer=issuer,
+            serial=serial,
+            not_before=_NOT_BEFORE,
+            not_after=_NOT_BEFORE + datetime.timedelta(days=3650),
+            extensions=extensions,
         )
-    signing_key = issuer_key
-    issued = builder.sign(signing_key, hashes.SHA256())
-    # cryptography 50.x hands back an x509.Certificate, not the bytes: it has to be serialised
-    # before asn1core can read it, which is a fair reminder of why a borrowed type is a poor model.
-    return asn1core.parse_certificate(issued.public_bytes(serialization.Encoding.DER))
+    )
+
+
+def _key_id(key: ec.EllipticCurvePrivateKey) -> bytes:
+    point = key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    return asn1core.build.key_identifier_sha1(point)
+
+
+def test_mint_does_not_use_cryptographys_certificate_builder(
+    keys: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ROADMAP `tests.asn1core_build`: the structure is asn1core's, cryptography only signs.
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("x509.CertificateBuilder.sign was called")
+
+    monkeypatch.setattr(x509.CertificateBuilder, "sign", refuse)
+    leaf = mint(
+        "leaf.test", "Test Root", ca=False, serial=7, key=keys[2], issuer_key=keys[0],
+        key_identifiers=True,
+    )  # fmt: skip
+    assert leaf.serial == 7
+    assert [e.oid for e in leaf.extensions] == [(2, 5, 29, 19), (2, 5, 29, 14), (2, 5, 29, 35)]
 
 
 @pytest.fixture(scope="module")
