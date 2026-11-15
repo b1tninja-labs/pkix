@@ -715,3 +715,15 @@ def test_ascii_domain_components_compare_as_asn1core_compares_them():
     assert holds("directoryName", _dc("com", "XN--BCHER-KVA"), a_label)
     dotted = permit("directoryName", _dc("example.com"))
     assert holds("directoryName", _dc("example.com"), dotted)
+
+
+def test_domain_components_compare_by_a_case_insensitive_exact_match():
+    """RFC 5280 sec. 7.3 para. 2 (kept by RFC 9549): "a case-insensitive exact match when comparing
+    domainComponent attributes", which asn1core applies since dk.name-dc-compare (asn1core 1ab3eb8).
+    So case never matters, and, unlike RFC 4518 StringPrep, inner spaces are not folded; chaining
+    (`names_equal`) and constraints (`within`) agree."""
+    assert asn1core.names_equal(_dc("COM", "Example"), _dc("com", "example"))
+    assert not asn1core.names_equal(_dc("com", "ex  ample"), _dc("com", "ex ample"))
+    assert hash(_dc("COM", "Example")) == hash(_dc("com", "example"))
+    spaced = permit("directoryName", _dc("com", "ex  ample"))
+    assert not holds("directoryName", _dc("com", "ex ample"), spaced)
