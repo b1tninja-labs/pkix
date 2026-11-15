@@ -150,3 +150,27 @@ class KeyUsageInconsistent(MalformedExtension):
     caller already refusing a bad keyUsage refuses this too; its own class because the value
     decodes and it is the combination with the key that is wrong.
     """
+
+
+class MalformedTrustAnchor(PkixError, ValueError):
+    """Trust anchor information that is not what RFC 5914 says it is, so it is refused at load.
+
+    Raised by `pkix.anchors.load_trust_anchor_info` and `load_trust_anchor_choice` for bytes that are
+    not DER, a TrustAnchorInfo whose fields are missing, misordered or of the wrong type, a version
+    other than the v1 that RFC 5914 sec. 2.1 defines, and for a TrustAnchorInfo that breaks one of the
+    document's MUSTs (an empty taName, an embedded certificate whose subject, key or key identifier
+    disagrees with the TrustAnchorInfo, policy qualifiers in policySet). An anchor that cannot be read
+    is never loaded as one that constrains nothing.
+    """
+
+
+class UnusableTrustAnchor(PkixError, ValueError):
+    """A well-formed TrustAnchorInfo that RFC 5914 says cannot validate a certification path.
+
+    RFC 5914 sec. 2.5: when certPath is absent "the trust anchor cannot be used to validate the
+    signature on an X.509 certificate". pkix's `TrustAnchor` exists only for RFC 5280 path
+    validation, so such an anchor is refused at load rather than loaded without a name.
+    """
+
+
+__all__ += ["MalformedTrustAnchor", "UnusableTrustAnchor"]

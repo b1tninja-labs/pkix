@@ -149,7 +149,9 @@ class PathInputs:
     #: RFC 5937 sec. 3.1's enforceTrustAnchorConstraints, for the nameConstraints extension of the
     #: anchor certificate: true (the default, and the value RFC 5937 requires of an implementation
     #: with no such setting) makes those constraints the initial subtrees of the walk. A restriction
-    #: given to `load_anchor(name_restriction=...)` is not governed by it and always applies.
+    #: given to `load_anchor(name_restriction=...)` is not governed by it and always applies, and
+    #: neither are the CertPathControls of an RFC 5914 TrustAnchorInfo, which RFC 5937 sec. 2 says
+    #: "MUST be processed ... in all cases".
     enforce_trust_anchor_constraints: bool = True
     #: Accept a path whose revocation status was not checked (no `revocation` checker given). The
     #: default is False: such a path is `status == "valid"` for sections 6.1.3 to 6.1.5 and
@@ -406,7 +408,12 @@ def path_walk(
                 + (", ".join(sorted(anchored.excluded)) or "-"),
             )
         step_5937 = "6.1.1 trust anchor controls (RFC 5937 sec. 3.2)"
-        controls = anchor_controls(anchor) if inputs.enforce_trust_anchor_constraints else None
+        # The certificate's extensions follow enforceTrustAnchorConstraints; the CertPathControls of
+        # an RFC 5914 TrustAnchorInfo apply in all cases (RFC 5937 sec. 2), which anchor_controls
+        # decides.
+        controls = anchor_controls(
+            anchor, enforce_certificate_constraints=inputs.enforce_trust_anchor_constraints
+        )
         if inputs.enforce_trust_anchor_constraints and not anchor.issuer.rdnsets:
             raise walk.fail(
                 0, step_5937, "no subject distinguished name is associated with the anchor"
@@ -435,7 +442,13 @@ def path_walk(
                 f"policies {'any' if controls.policies is None else sorted(controls.policies)}; "
                 f"inhibit any {controls.inhibit_any_policy}; explicit "
                 f"{controls.require_explicit_policy}; no mapping {controls.inhibit_policy_mapping}; "
-                f"path length {controls.path_length}",
+                f"path length {controls.path_length}"
+                + (
+                    "; includes TrustAnchorInfo CertPathControls (RFC 5914 sec. 2.5), applied "
+                    "in all cases (RFC 5937 sec. 2)"
+                    if controls.from_cert_path_controls
+                    else ""
+                ),
             )
         for i, certificate in enumerate(reversed(certificates), start=1):
             # ---- 6.1.3 basic certificate processing
