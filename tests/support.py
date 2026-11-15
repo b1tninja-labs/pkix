@@ -52,7 +52,6 @@ _DSA = {
     "sha512": (2, 16, 840, 1, 101, 3, 4, 3, 4),
 }
 _ED25519 = (1, 3, 101, 112)
-_ID_DSA = (1, 2, 840, 10040, 4, 1)
 # namedCurve values for the curves the tests mint with; another curve's SPKI is taken from
 # `cryptography`'s encoding (see `public_key_info`).
 _CURVES = {
@@ -98,14 +97,11 @@ def public_key_info(key: Any) -> bytes:
         raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         return asn1core.build.okp_public_key(_ED25519, raw)
     if isinstance(key, dsa.DSAPublicKey):
-        # id-dsa with Dss-Parms { p, q, g }, the key itself a DSAPublicKey INTEGER (RFC 3279).
+        # id-dsa with Dss-Parms { p, q, g }, the key itself a DSAPublicKey INTEGER (RFC 3279
+        # sec. 2.3.2), through asn1core's dk.dsa-public-key-builder (20ead32).
         dsa_numbers = key.public_numbers()
         group = dsa_numbers.parameter_numbers
-        integer = asn1core.build.integer
-        parameters = asn1core.build.sequence(integer(group.p), integer(group.q), integer(group.g))
-        return asn1core.build.subject_public_key_info(
-            asn1core.build.algorithm_identifier(_ID_DSA, parameters), integer(dsa_numbers.y)
-        )
+        return asn1core.build.dsa_public_key(dsa_numbers.y, group.p, group.q, group.g)
     raise TypeError(f"no SubjectPublicKeyInfo for {type(key).__name__}")
 
 
@@ -257,9 +253,8 @@ def join(tbs_content: bytes, rest: bytes) -> bytes:
 def replace_everywhere(der: bytes, old: bytes, new: bytes) -> bytes:
     """Edit the signature AlgorithmIdentifier in both places it appears, keeping the signature.
 
-    The certificate is parsed and its TBSCertificate rebuilt field by field with
-    `asn1core.build.tbs_certificate`: the names through `name_from_parsed`, the extensions through
-    `extension_spec_from`, the validity Times and the SPKI as they were. `old` is replaced inside
+    The certificate is parsed and its TBSCertificate rebuilt byte for byte by
+    `asn1core.build.tbs_certificate_from`, with only the `signature` field overridden. `old` is replaced inside
     the TBS `signature` field and the outer `signatureAlgorithm`, and must occur in both. The
     signature value is carried over unchanged, so the result is a certificate whose signature no
     longer matches what it claims, which is what the callers test.
@@ -273,19 +268,10 @@ def replace_everywhere(der: bytes, old: bytes, new: bytes) -> bytes:
     inner, outer_algorithm = fields[1].raw, algorithm_node.raw
     if old not in inner or old not in outer_algorithm:
         raise ValueError("the bytes to replace are not in both places")
-    not_before, not_after = asn1core.decode(fields[3].raw, der=True)[0].children
-    tbs = asn1core.build.tbs_certificate(
-        serial=certificate.serial,
-        signature_algorithm=inner.replace(old, new),
-        issuer=asn1core.build.name_from_parsed(certificate.issuer),
-        not_before=not_before.raw,
-        not_after=not_after.raw,
-        subject=asn1core.build.name_from_parsed(certificate.subject),
-        subject_public_key_info=certificate.subject_public_key_info,
-        extensions=[asn1core.build.extension_spec_from(e) for e in certificate.extensions],
-        version=certificate.version
-        + 1,  # the reader gives the INTEGER (2 is v3), the builder the version
-        profile="der",
+    # asn1core's dk.cert-version-convention (5923ecc): a byte-identical rebuild of the parsed TBS,
+    # with only the signature field overridden.
+    tbs = asn1core.build.tbs_certificate_from(
+        certificate, signature_algorithm=inner.replace(old, new)
     )
     return asn1core.build.certificate(
         tbs, outer_algorithm.replace(old, new), certificate.signature_value
