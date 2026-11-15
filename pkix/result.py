@@ -29,7 +29,7 @@ import asn1core.keys
 import sigwire.verify
 
 from . import _algorithms as alg
-from . import validity
+from . import _parse, validity
 from .anchors import TrustAnchor, anchor_controls, anchor_name_constraints
 from .chain import DEFAULT_LIMITS, Limits, iter_candidates
 from .errors import (
@@ -362,8 +362,7 @@ def path_walk(
         raise ValueError("a path has at least one certificate: RFC 5280 sec. 6.1.1(a)")
     try:
         certificates = [
-            c if isinstance(c, asn1core.Certificate) else asn1core.parse_certificate(c)
-            for c in path
+            c if isinstance(c, asn1core.Certificate) else _parse.parse_certificate(c) for c in path
         ]
     except asn1core.Asn1Error as exc:
         step = Step(0, "6.1.1(a) path", "failed", f"not a DER certificate: {exc}")
@@ -376,7 +375,7 @@ def path_walk(
     working_spki = anchor.spki
     working_issuer_name = anchor.issuer
     working_issuer: asn1core.Certificate | None = (
-        None if anchor.certificate is None else asn1core.parse_certificate(anchor.certificate)
+        None if anchor.certificate is None else _parse.parse_certificate(anchor.certificate)
     )
     # (d) to (f) of section 6.1.2: working_public_key_algorithm and _parameters. Only DSA among the
     # algorithms pkix verifies inherits parameters, so only Dss-Parms are carried.
@@ -578,6 +577,16 @@ def validate(
     """
     inputs = inputs or PathInputs()
     best: PathResult | None = None
+    if isinstance(leaf, bytes):
+        try:
+            leaf = _parse.parse_certificate(leaf)
+        except asn1core.Asn1Error as exc:
+            # As path_walk answers it: an unreadable certificate is an invalid path, not an
+            # exception from the codec.
+            step = Step(0, "6.1.1(a) path", "failed", f"not a DER certificate: {exc}")
+            return PathResult(
+                "invalid", (step,), None, False, None, None, inputs.allow_unchecked_revocation
+            )
     try:
         for path in iter_candidates(
             leaf,

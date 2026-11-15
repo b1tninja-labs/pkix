@@ -100,6 +100,7 @@ from dataclasses import dataclass
 import asn1core
 import idnawire
 
+from . import _parse
 from .errors import InvalidReferenceIdentifier, MalformedCertificate, MalformedExtension
 from .extensions import duplicate_extension
 from .names import SUBJECT_ALT_NAME, GeneralName, parse_subject_alt_name
@@ -360,7 +361,7 @@ def _certificate(certificate: asn1core.Certificate | bytes) -> asn1core.Certific
     if isinstance(certificate, asn1core.Certificate):
         return certificate
     try:
-        return asn1core.parse_certificate(certificate)
+        return _parse.parse_certificate(certificate)
     except asn1core.Asn1Error as exc:
         raise MalformedCertificate(f"not a DER certificate: {exc}") from exc
 

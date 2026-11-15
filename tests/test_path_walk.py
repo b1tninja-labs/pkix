@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkix.anchors import load_anchor
-from pkix.errors import MalformedExtension
+from pkix.errors import MalformedCertificate, MalformedExtension
 from pkix.extensions import parse_key_usage
 from pkix.result import PathInputs, path_walk, validate
 from pkix.revocation import CrlChecker
@@ -344,3 +344,14 @@ def test_validate_reports_the_unchecked_path_as_not_valid_too():
     assert answer.revocation_checked is False
     checked = PathInputs(revocation=CrlChecker([_crl("Root"), _crl("CA")]))
     assert validate(leaf, [ANCHOR], AT, checked, intermediates=[intermediate]).valid
+
+
+def test_validate_answers_invalid_for_an_unreadable_leaf_rather_than_raising():
+    """path_walk has always answered "invalid" for bytes that are not a certificate; validate leaked
+    the codec's exception for the leaf (and chain's for a pool entry)."""
+    result = validate(b"\x30\x03\x02\x01\x00", [ANCHOR], AT, UNCHECKED)
+    assert result.status == "invalid"
+    assert failed_step(result) == "6.1.1(a) path"
+    leaf, _ = chain()
+    with pytest.raises(MalformedCertificate):
+        validate(leaf, [ANCHOR], AT, UNCHECKED, intermediates=[b"\x30\x00"])

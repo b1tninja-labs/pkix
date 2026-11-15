@@ -30,6 +30,7 @@ import asn1core
 import asn1core.extensions
 import sigwire.verify
 
+from . import _parse
 from .errors import (
     MalformedAlgorithm,
     MalformedCertificate,
@@ -115,7 +116,10 @@ def _certificate(value: object, role: str) -> asn1core.Certificate:
     if isinstance(value, asn1core.Certificate):
         return value
     if isinstance(value, bytes):
-        return asn1core.parse_certificate(value)
+        try:
+            return _parse.parse_certificate(value)
+        except asn1core.Asn1Error as exc:
+            raise MalformedCertificate(f"{role} is not a DER certificate: {exc}") from exc
     raise TypeError(
         f"{role} must be DER bytes or an asn1core.Certificate, not {type(value).__name__}: "
         "parse with asn1core.parse_certificate() so the bytes a signature covers "
@@ -388,7 +392,7 @@ def _bag_member(value: object, index: int) -> asn1core.Certificate:
         return value
     if isinstance(value, bytes):
         try:
-            return asn1core.parse_certificate(value)
+            return _parse.parse_certificate(value)
         except asn1core.Asn1Error as exc:
             raise MalformedCertificate(
                 f"certificate {index} is not a DER certificate: {exc}"

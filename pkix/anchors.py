@@ -19,7 +19,7 @@ import asn1core
 import sigwire.verify
 
 from . import _algorithms as alg
-from . import names
+from . import _parse, names
 from .errors import (
     MalformedCertificate,
     MalformedExtension,
@@ -209,7 +209,7 @@ def load_anchor(cert_der: bytes, name_restriction: str | None = None) -> TrustAn
     """
     raw = bytes(cert_der)
     try:
-        certificate = asn1core.parse_certificate(raw)
+        certificate = _parse.parse_certificate(raw)
     except asn1core.Asn1Error as exc:
         raise MalformedCertificate(f"not a DER certificate: {exc}") from exc
 
@@ -456,7 +456,7 @@ def anchor_controls(
 
 def _certificate_controls(der: bytes) -> AnchorControls:
     """The controls the extensions of an anchor certificate carry (RFC 5937 sec. 2 and 3.2)."""
-    certificate = asn1core.parse_certificate(der)
+    certificate = _parse.parse_certificate(der)
     require_unique_extensions(certificate.extensions, "the trust anchor certificate")
     listed = parse_certificate_policies(certificate.extension(CERTIFICATE_POLICIES))
     policies: frozenset[str] | None = None
@@ -509,7 +509,7 @@ def anchor_name_constraints(
         nc = ta.name_constraints
         constraints = nc if constraints is None else constraints.restrict(nc)
     elif enforce_certificate_constraints and anchor.certificate is not None:
-        certificate = asn1core.parse_certificate(anchor.certificate)
+        certificate = _parse.parse_certificate(anchor.certificate)
         require_unique_extensions(certificate.extensions, "the trust anchor certificate")
         extension = names.parse_name_constraints(certificate.extension(names.NAME_CONSTRAINTS))
         if extension is not None:
@@ -637,7 +637,7 @@ def _cert_path_controls(
         if number == 0 and child.tag.constructed:
             certificate_der = _as_sequence(child)
             try:
-                certificate = asn1core.parse_certificate(certificate_der)
+                certificate = _parse.parse_certificate(certificate_der)
             except asn1core.Asn1Error as exc:
                 raise MalformedTrustAnchor(f"certPath certificate is not DER: {exc}") from exc
         elif number == 1 and child.tag.constructed:

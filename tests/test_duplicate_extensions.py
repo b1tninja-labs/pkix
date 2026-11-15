@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
-from support import tlv
+from support import join, parts, tlv
 
 from pkix import identity
 from pkix.anchors import load_anchor
@@ -95,7 +95,12 @@ def _failed(result) -> tuple[str, str]:
 
 def test_a_certificate_with_two_subject_alt_names_is_read_and_still_signed():
     der = _two_sans()
-    parsed = asn1core.parse_certificate(der)
+    # asn1core refuses the repeat outright since dk.ext-duplicate; lenient_values keeps it as a
+    # Defect, which is the reading pkix._parse accepts so that pkix's own 4.2 check names it.
+    with pytest.raises(asn1core.CertificateError, match="duplicate-extension"):
+        asn1core.parse_certificate(der)
+    parsed = asn1core.parse_certificate(der, lenient_values=True)
+    assert [d.rule for d in parsed.defects] == ["duplicate-extension"]
     assert [e.dotted_oid for e in parsed.extensions].count(SAN_OID) == 2
     assert duplicate_extension(parsed.extensions) == SAN_OID
 
@@ -150,7 +155,7 @@ def test_service_identity_refuses_a_certificate_with_two_subject_alt_names():
 
 
 def test_require_unique_extensions_names_the_oid_and_what_carried_it():
-    parsed = asn1core.parse_certificate(_two_sans())
+    parsed = asn1core.parse_certificate(_two_sans(), lenient_values=True)
     with pytest.raises(MalformedExtension, match=r"2.5.29.17"):
         require_unique_extensions(parsed.extensions, "a certificate")
 
@@ -265,3 +270,16 @@ def test_a_request_with_a_repeated_requested_extension_is_refused():
     check_request_extensions(_csr(twice=False))
     with pytest.raises(MalformedExtension, match=r"2.5.29.17"):
         check_request_extensions(_csr(twice=True))
+
+
+def test_only_a_repeated_extension_is_let_through_to_pkixs_own_check():
+    """`pkix._parse` re-reads leniently only when the repeat is the sole defect: a certificate that
+    also breaks a value alphabet is refused by the strict read, as before."""
+    from pkix import _parse
+
+    assert _parse.parse_certificate(_two_sans()).defects
+    tbs, rest = parts(_two_sans())
+    assert b"\x0c\x04Leaf" in tbs  # the subject CN, a UTF8String
+    bad = join(tbs.replace(b"\x0c\x04Leaf", b"\x13\x04Le&f", 1), rest)  # PrintableString with "&"
+    with pytest.raises(asn1core.Asn1Error):
+        _parse.parse_certificate(bad)

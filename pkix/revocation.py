@@ -33,7 +33,7 @@ import asn1core.keys
 import sigwire.verify
 
 from . import _algorithms as alg
-from . import validity
+from . import _parse, validity
 from .errors import (
     MalformedExtension,
     PkixError,
@@ -594,7 +594,7 @@ class CrlChecker:
                 pool.append(cert)
                 continue
             try:
-                pool.append(asn1core.parse_certificate(cert))
+                pool.append(_parse.parse_certificate(cert))
             except asn1core.Asn1Error:
                 continue  # an unreadable certificate cannot sign anything
         self.crls = tuple(parsed)

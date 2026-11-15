@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import asn1core
 
+from . import _parse
 from .extensions import (
     ANY_POLICY,
     CERTIFICATE_POLICIES,
@@ -218,7 +219,7 @@ def resolve(
     `MalformedExtension`, because a path with an unreadable extension has not been processed.
     """
     certificates = [
-        c if isinstance(c, asn1core.Certificate) else asn1core.parse_certificate(c) for c in chain
+        c if isinstance(c, asn1core.Certificate) else _parse.parse_certificate(c) for c in chain
     ]
     n = len(certificates)
     if n == 0:

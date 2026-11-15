@@ -24,6 +24,7 @@ import asn1core.keys
 import sigwire.verify
 
 from . import _algorithms as alg
+from . import _parse
 from .errors import (
     MalformedAlgorithm,
     MalformedCertificate,
@@ -49,7 +50,7 @@ def _certificate(value: object, role: str) -> asn1core.Certificate:
         return value
     if isinstance(value, bytes):
         try:
-            return asn1core.parse_certificate(value)
+            return _parse.parse_certificate(value)
         except asn1core.Asn1Error as exc:
             raise MalformedCertificate(f"{role} is not a DER certificate: {exc}") from exc
     raise TypeError(
