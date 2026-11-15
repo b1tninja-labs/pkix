@@ -727,3 +727,20 @@ def test_domain_components_compare_by_a_case_insensitive_exact_match():
     assert hash(_dc("COM", "Example")) == hash(_dc("com", "example"))
     spaced = permit("directoryName", _dc("com", "ex  ample"))
     assert not holds("directoryName", _dc("com", "ex ample"), spaced)
+
+
+def test_domain_component_form_converts_one_u_label_and_refuses_everything_else():
+    """`names._domain_component_form`, branch by branch: ASCII untouched, one U-label to its A-label,
+    and each refusal with the reason that is its own (RFC 9549 sec. 2.4 "represents a single label";
+    no A-label without IDNA 2008)."""
+    from pkix.names import _domain_component_form
+
+    assert _domain_component_form("Example") == "Example"
+    assert _domain_component_form("xn--bcher-kva") == "xn--bcher-kva"
+    assert _domain_component_form("bücher") == "xn--bcher-kva"
+    with pytest.raises(MalformedExtension, match="more than one label"):
+        _domain_component_form("bücher.example")
+    with pytest.raises(MalformedExtension, match="not an IDNA 2008 U-label"):
+        _domain_component_form("Bücher")
+    with pytest.raises(MalformedExtension, match="not an IDNA 2008 U-label"):
+        _domain_component_form("例。テスト")
