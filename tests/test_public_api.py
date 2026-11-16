@@ -24,6 +24,7 @@ SURFACE = [
     ("revocation", "status_of", "RFC 5280"),
     ("result", "validate", "RFC 5280 sec. 6"),
     ("store", "remember", "design"),
+    ("usage", "path_permits_purpose", "RFC 5280 sec. 4.2.1.12"),
 ]
 
 
