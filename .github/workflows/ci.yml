@@ -27,27 +27,24 @@ jobs:
       # own, to a commit the suite has passed against. tests/test_sigwire_surface.py is the guard
       # for sigwire: it pins every sigwire.verify name pkix calls, by kind and by the shape of the
       # call, so a moved pin that would break pkix fails there naming the symbol.
+      #
+      # sigwire and idnawire are private repositories of b1tninja-labs. Each carries an action.yml
+      # that installs it, and each has its Actions access level set to the organization, so a
+      # workflow here uses it as `uses: b1tninja-labs/<repo>@<commit>` with the job's own token:
+      # no deploy key and no personal token. That access level covers every repository of the
+      # organization. A pull request from a fork gets no such token, so it fails here. asn1core is
+      # public and is checked out as before. The pins last moved on 2026-12-02.
       - uses: actions/checkout@v4
         with:
-          repository: b1tninja/asn1core
-          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
+          repository: b1tninja-labs/asn1core
+          ref: f4de81ffb0282c4ac59d7cbcd3afb3ba55590e11
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
       # cryptography arrives through this project's own dependencies, so --no-deps is enough.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/sigwire
-          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
-          path: .deps/sigwire
-      - run: python -m pip install --no-deps .deps/sigwire
+      - uses: b1tninja-labs/sigwire@7bb42017c2e2052923e97a598661bf69ba8e5eaa
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/idnawire
-          ref: 1672081dc41cd377285e11f45448f59aa5796a60
-          path: .deps/idnawire
-      - run: python -m pip install --no-deps .deps/idnawire
+      - uses: b1tninja-labs/idnawire@25c38a58ac69cd1dc12469988f4f5bfbf84942ae
       - run: python -m pip install -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
@@ -77,25 +74,15 @@ jobs:
       # The sibling pins match the lint job's; the comment there says how they move.
       - uses: actions/checkout@v4
         with:
-          repository: b1tninja/asn1core
-          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
+          repository: b1tninja-labs/asn1core
+          ref: f4de81ffb0282c4ac59d7cbcd3afb3ba55590e11
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
       # cryptography arrives through this project's own dependencies, so --no-deps is enough.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/sigwire
-          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
-          path: .deps/sigwire
-      - run: python -m pip install --no-deps .deps/sigwire
+      - uses: b1tninja-labs/sigwire@7bb42017c2e2052923e97a598661bf69ba8e5eaa
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/idnawire
-          ref: 1672081dc41cd377285e11f45448f59aa5796a60
-          path: .deps/idnawire
-      - run: python -m pip install --no-deps .deps/idnawire
+      - uses: b1tninja-labs/idnawire@25c38a58ac69cd1dc12469988f4f5bfbf84942ae
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q --cov
       # Asserts stripped: a wire path guarded by assert is unguarded in production.

@@ -22,27 +22,17 @@ jobs:
       # which is the accurate answer: an unpublished sibling has no advisory record to consult.
       - uses: actions/checkout@v4
         with:
-          repository: b1tninja/asn1core
-          ref: 13a25a38ee28b97e2df52527c7139549d15dbc76
+          repository: b1tninja-labs/asn1core
+          ref: f4de81ffb0282c4ac59d7cbcd3afb3ba55590e11
           path: .deps/asn1core
       - run: python -m pip install --no-deps .deps/asn1core
       # sigwire[verify] (the verify-only signatures, formerly sigprim) is an unpublished sibling too;
       # cryptography arrives through this project's own dependencies, so --no-deps is enough.
       # The three sibling checkouts are pinned to the same commits as ci.yml, so the audit covers the
       # environment the tests passed in; see the comment there for how a pin moves.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/sigwire
-          ref: 55a4d7e66ed25c3605e99719056fb39607feb985
-          path: .deps/sigwire
-      - run: python -m pip install --no-deps .deps/sigwire
+      - uses: b1tninja-labs/sigwire@7bb42017c2e2052923e97a598661bf69ba8e5eaa
       # idnawire (IDNA 2008, standard library only) is the third unpublished sibling.
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/idnawire
-          ref: 1672081dc41cd377285e11f45448f59aa5796a60
-          path: .deps/idnawire
-      - run: python -m pip install --no-deps .deps/idnawire
+      - uses: b1tninja-labs/idnawire@25c38a58ac69cd1dc12469988f4f5bfbf84942ae
       - run: python -m pip install -e ".[dev]" pip-audit
       # The resolved environment is audited rather than the declarations, because the declarations
       # are floors. It is audited in place rather than through a frozen requirements file: a freeze
