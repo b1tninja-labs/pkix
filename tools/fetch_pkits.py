@@ -73,7 +73,7 @@ def verify(path: pathlib.Path) -> str | None:
 def fetch(target: pathlib.Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     # S310: URL is the fixed https constant above, never a caller's string.
-    request = urllib.request.Request(URL, headers={"User-Agent": "pkix-fetch-pkits/1"})  # noqa: S310
+    request = urllib.request.Request(URL, headers={"User-Agent": "pkix-fetch-pkits/1"})  # noqa: S310, RUF100
     with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
         data = response.read(SIZE + 1)
     fd, name = tempfile.mkstemp(dir=target.parent, prefix=".pkits-", suffix=".part")
